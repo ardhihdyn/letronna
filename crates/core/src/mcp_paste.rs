@@ -256,6 +256,59 @@ pub fn add(draft: &Draft) -> Result<String, String> {
     Ok(name)
 }
 
+/// Load a named entry from mcp.json, including disabled servers.
+pub fn load(name: &str) -> Result<Draft, String> {
+    let server = crate::mcp::configured_server(name)?;
+    server_draft(name, &server)
+}
+
+fn server_draft(name: &str, server: &Value) -> Result<Draft, String> {
+    let mut entries = Map::new();
+    entries.insert(name.to_owned(), server.clone());
+    from_json(&Value::Object(entries))
+}
+
+/// Update a named server without changing its name or unrelated fields.
+/// Draft carries no revision, so concurrent edits to the same fields cannot
+/// be detected; the current entry is read under the configuration lock.
+pub fn update(name: &str, draft: &Draft) -> Result<String, String> {
+    let (new_name, replacement) = entry(draft)?;
+    if new_name != name {
+        return Err("A server cannot be renamed here.".into());
+    }
+    crate::mcp::edit_server(name, |server| merge(name, server, draft, &replacement))?;
+    crate::mcp::reload()?;
+    Ok(new_name)
+}
+
+fn merge(name: &str, server: &mut Value, draft: &Draft, replacement: &Value) -> Result<(), String> {
+    let current = server_draft(name, server)?;
+    let object = server.as_object_mut().ok_or("The server entry is not an object.")?;
+    let old_url = object.contains_key("url") || object.contains_key("serverUrl");
+    let new_url = replacement.get("url").is_some();
+    if current.target != draft.target || old_url != new_url {
+        for key in ["command", "args", "url", "serverUrl"] {
+            object.remove(key);
+        }
+        if old_url != new_url {
+            object.remove("type");
+        }
+        for key in ["command", "args", "url", "type"] {
+            if let Some(value) = replacement.get(key) {
+                object.insert(key.into(), value.clone());
+            }
+        }
+    }
+    if current.extras != draft.extras || old_url != new_url {
+        object.remove(if old_url { "headers" } else { "env" });
+        let key = if new_url { "headers" } else { "env" };
+        if let Some(value) = replacement.get(key) {
+            object.insert(key.into(), value.clone());
+        }
+    }
+    crate::mcp::readable(server)
+}
+
 /// A guess at a server's name from the command that starts it or its
 /// address: `github` for `npx -y @modelcontextprotocol/server-github`.
 fn name_for(words: &[String]) -> String {
@@ -403,6 +456,33 @@ mod tests {
             target: target.into(),
             extras: extras.into(),
         }
+    }
+
+    #[test]
+    fn editing_preserves_unrelated_fields_and_switches_transport() {
+        let mut server = json!({"command":"npx", "args":["a b"], "env":{"KEY":"value"},
+            "disabled":true, "cwd":"/tmp", "other":{"x":1}});
+        let loaded = server_draft("s", &server).unwrap();
+        assert_eq!(loaded, draft("s", "npx \"a b\"", "KEY=value"));
+        let edited = draft("s", "npx new", "KEY=value");
+        merge("s", &mut server, &edited, &entry(&edited).unwrap().1).unwrap();
+        assert_eq!(server, json!({"command":"npx", "args":["new"], "env":{"KEY":"value"},
+            "disabled":true, "cwd":"/tmp", "other":{"x":1}}));
+        let remote = draft("s", "https://example.com/mcp", "Authorization: token");
+        merge("s", &mut server, &remote, &entry(&remote).unwrap().1).unwrap();
+        assert_eq!(server, json!({"type":"http", "url":"https://example.com/mcp",
+            "headers":{"Authorization":"token"}, "disabled":true, "cwd":"/tmp", "other":{"x":1}}));
+    }
+
+    #[test]
+    fn unchanged_fields_keep_their_original_json() {
+        let mut server = json!({"url":"https://example.com", "headers":{"X":"  value  "},
+            "disabled":true, "custom":3});
+        let original = server.clone();
+        let loaded = server_draft("s", &server).unwrap();
+        merge("s", &mut server, &loaded, &entry(&loaded).unwrap().1).unwrap();
+        assert_eq!(server, original);
+        assert!(server_draft("missing", &json!(null)).is_err());
     }
 
     #[test]

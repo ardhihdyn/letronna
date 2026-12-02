@@ -225,6 +225,42 @@ fn server_row(
                 acted(done, &chat, &trouble, &waiting, cx);
             })
     });
+    let edit = {
+        let (chat, name) = (chat.clone(), name.clone());
+        Button::new(key("edit"))
+            .framed(cx)
+            .xsmall()
+            .label("Edit")
+            .on_click(move |_, window, cx| {
+                chat.update(cx, |chat, cx| chat.edit_mcp_server(&name, window, cx));
+            })
+    };
+    let remove = {
+        let (chat, trouble, waiting, name) =
+            (chat.clone(), trouble.clone(), waiting.clone(), name.clone());
+        Button::new(key("remove"))
+            .framed(cx)
+            .xsmall()
+            .label("Remove")
+            .on_click(move |_, window, cx| {
+                let (chat, trouble, waiting, name) =
+                    (chat.clone(), trouble.clone(), waiting.clone(), name.clone());
+                super::confirm_delete(
+                    "Remove MCP server",
+                    format!("Remove {name} from mcp.json and stop its connection? This does not uninstall the server or remove its credentials. Servers provided by plugins are managed in Plugins."),
+                    window,
+                    cx,
+                    move |window, cx| {
+                        let done = letronna_core::mcp::remove_server(&name);
+                        if done.is_ok() {
+                            chat.update(cx, |chat, cx| chat.removed_mcp_server(&name, window, cx));
+                        }
+                        let done = done.and_then(|()| letronna_core::mcp::reload().map(drop));
+                        acted(done, &chat, &trouble, &waiting, cx);
+                    },
+                );
+            })
+    };
     let on = server.state == State::Disabled;
     let switch = {
         let (chat, trouble, waiting, name) =
@@ -284,6 +320,8 @@ fn server_row(
         .flex_shrink_0()
         .items_center()
         .gap_1()
+        .child(edit)
+        .child(remove)
         .children(tools_button)
         .children(log_button)
         .children(sign_in)

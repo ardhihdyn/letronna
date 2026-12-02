@@ -71,6 +71,7 @@ pub(crate) struct Capabilities {
     server_extras: Entity<TextareaState>,
     /// Why the pasted text filled nothing in, or what the last add came to.
     server_note: Option<Result<String, String>>,
+    editing_server: Option<String>,
 }
 
 impl Capabilities {
@@ -100,6 +101,7 @@ impl Capabilities {
             server_target,
             server_extras,
             server_note: None,
+            editing_server: None,
         };
         (state, filled)
     }
@@ -260,8 +262,13 @@ impl Chat {
             target: value(&self.capabilities.server_target),
             extras: self.capabilities.server_extras.read(cx).value().to_string(),
         };
-        let added = mcp_paste::add(&draft);
+        let editing = self.capabilities.editing_server.clone();
+        let added = match &editing {
+            Some(name) => mcp_paste::update(name, &draft),
+            None => mcp_paste::add(&draft),
+        };
         if added.is_ok() {
+            self.capabilities.editing_server = None;
             self.set_server_fields(&Draft::default(), window, cx);
             // Left with the focus, the box's cursor stops blinking once it
             // is left, as a set box without the focus never would.
@@ -270,9 +277,47 @@ impl Chat {
                 input.focus(window, cx);
             });
         }
-        self.capabilities.server_note =
-            Some(added.map(|name| format!("Added {name}; it is starting below.")));
+        self.capabilities.server_note = Some(added.map(|name| {
+            format!(
+                "{} {name}; see its status below.",
+                if editing.is_some() {
+                    "Updated"
+                } else {
+                    "Added"
+                }
+            )
+        }));
         cx.notify();
+    }
+
+    pub(crate) fn edit_mcp_server(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match mcp_paste::load(name) {
+            Ok(draft) => {
+                self.set_server_fields(&draft, window, cx);
+                self.capabilities.editing_server = Some(name.to_owned());
+                self.capabilities.server_note = None;
+            }
+            Err(error) => self.capabilities.server_note = Some(Err(error)),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn removed_mcp_server(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.capabilities.editing_server.as_deref() == Some(name) {
+            self.capabilities.editing_server = None;
+            self.capabilities.server_note = None;
+            self.set_server_fields(&Draft::default(), window, cx);
+        }
     }
 
     /// Put `draft` in the add form's fields.
@@ -481,7 +526,11 @@ impl Chat {
         v_flex()
             .gap_3()
             .child(super::settings::heading(
-                "Add a server",
+                if state.editing_server.is_some() {
+                    "Edit a server"
+                } else {
+                    "Add a server"
+                },
                 "Paste what its README gives, a JSON block or an npx line, and check the \
                  fields it fills in.",
                 cx,
@@ -520,11 +569,28 @@ impl Chat {
                             .primary()
                             .small()
                             .icon(Icon::new(AppIcon::PlugsConnected))
-                            .label("Add")
+                            .label(if state.editing_server.is_some() {
+                                "Save"
+                            } else {
+                                "Add"
+                            })
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.add_server(window, cx)),
                             ),
                     )
+                    .when(state.editing_server.is_some(), |row| {
+                        row.child(
+                            Button::new("cancel-edit-server")
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.capabilities.editing_server = None;
+                                    this.capabilities.server_note = None;
+                                    this.set_server_fields(&Draft::default(), window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .children(note),
             )
     }

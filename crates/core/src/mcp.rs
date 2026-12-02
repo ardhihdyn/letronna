@@ -1006,6 +1006,25 @@ pub fn remove_server(name: &str) -> Result<(), String> {
     edit(&config_path(), |servers| remove(servers, name))
 }
 
+/// The raw entry in mcp.json, excluding plugin-provided servers.
+pub(crate) fn configured_server(name: &str) -> Result<Value, String> {
+    read_config(&config_path())?["mcpServers"]
+        .get(name)
+        .cloned()
+        .ok_or_else(|| missing(name))
+}
+
+/// Change one raw entry under the configuration lock.
+pub(crate) fn edit_server(
+    name: &str,
+    change: impl FnOnce(&mut Value) -> Result<(), String>,
+) -> Result<(), String> {
+    edit(&config_path(), |servers| {
+        let server = servers.get_mut(name).ok_or_else(|| missing(name))?;
+        change(server)
+    })
+}
+
 /// Where the servers are listed.
 pub fn config_path() -> std::path::PathBuf {
     crate::chat::data_dir().join("mcp.json")

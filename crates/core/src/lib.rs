@@ -145,6 +145,8 @@ pub mod wake;
 pub mod wallet;
 pub mod watch;
 pub mod web;
+#[allow(dead_code)]
+mod webdriver;
 #[cfg(feature = "workflows")]
 pub mod workflow;
 pub mod worktree;

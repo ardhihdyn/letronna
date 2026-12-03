@@ -714,7 +714,61 @@ pub(crate) fn defang(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn safari_selected() -> bool {
+    is_safari()
+}
+
+/// Whether the experimental Safari backend is selected.
+pub fn is_safari() -> bool {
     std::env::var("LETRONNA_BROWSER").as_deref() == Ok("safari")
+}
+
+/// Poll only the session belonging to the conversation currently displayed.
+pub(crate) fn safari_frame() -> Option<(u64, crate::watch::Frame, String, String)> {
+    use base64::Engine;
+    use image::ImageDecoder;
+    let (generation, conversation) = {
+        let _guard = safari_preview_lock().lock().ok()?;
+        (safari_generation().load(Ordering::SeqCst), shown().load(Ordering::SeqCst))
+    };
+    let state = safari_state().try_lock().ok()?;
+    if !safari_preview_current(generation) { return None; }
+    let session = state.as_ref().filter(|s| s.owner == owner_of(conversation))?;
+    let result = session.driver.command(reqwest::Method::GET, &["screenshot"], None).ok()?;
+    let encoded = result.as_str()?;
+    if encoded.len() > MAX_SHOT_BYTES * 4 / 3 + 4 { return None; }
+    let image = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    if image.len() > MAX_SHOT_BYTES { return None; }
+    let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&image)).ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 16_000_000 { return None; }
+    let title = session.driver.command(reqwest::Method::GET, &["title"], None).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    Some((generation, crate::watch::Frame { image, width: width as f64, height: height as f64, safari_generation: Some(generation) }, title, session.page.clone()))
+}
+
+fn safari_preview_lock() -> &'static Mutex<()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    &LOCK
+}
+
+fn safari_generation() -> &'static AtomicU64 {
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    &GENERATION
+}
+
+/// Whether a Safari preview still belongs to the current panel generation.
+pub fn safari_preview_current(generation: u64) -> bool {
+    safari_generation().load(Ordering::SeqCst) == generation
+}
+
+/// Snapshot the displayed Safari conversation and preview generation.
+pub fn safari_preview_token() -> (u64, u64) {
+    let _guard = safari_preview_lock().lock().unwrap_or_else(|e| e.into_inner());
+    (shown().load(Ordering::SeqCst), safari_generation().load(Ordering::SeqCst))
+}
+
+fn safari_invalidate() {
+    let generation = safari_generation().fetch_add(1, Ordering::SeqCst) + 1;
+    watch::show(watch::Sight::SafariClosed { generation });
 }
 
 const SAFARI_DOWNLOADS: &str = "Safari may save downloads to its normal Downloads location; Letronna does not move or rename them.";
@@ -754,7 +808,12 @@ fn safari_idle_watch() {
         if let Ok(mut state) = safari_state().try_lock() {
             match state.as_ref() {
                 None => return,
-                Some(session) if safari_expired(session.used) => { *state = None; return; }
+                Some(session) if safari_expired(session.used) => {
+                    let _guard = safari_preview_lock().lock().unwrap_or_else(|e| e.into_inner());
+                    if session.owner == owner_of(shown().load(Ordering::SeqCst)) { safari_invalidate(); }
+                    *state = None;
+                    return;
+                }
                 Some(_) => {}
             }
         }
@@ -932,7 +991,7 @@ fn safari_run(tool: &str, args: &Value, ctx: &ToolContext) -> Result<String, Str
         "eval" => {
             let current_url = session.driver.command(Method::GET, &["url"], None)?;
             if current_url.as_str() != Some(session.page.as_str()) { session.refs.clear(); return Err("The page address changed; look again before evaluating.".into()); }
-            if ctx.cancel.is_set() { *state = None; return Err("Stopped before Safari eval; session closed.".into()); }
+            if ctx.cancel.is_set() { return Err("Stopped before Safari eval; session closed.".into()); }
             session.refs.clear();
             session.driver.command(Method::POST, &["execute", "sync"], Some(&json!({"script": "return (0, eval)(arguments[0]);", "args": [script.unwrap()]})))
         },
@@ -944,14 +1003,14 @@ fn safari_run(tool: &str, args: &Value, ctx: &ToolContext) -> Result<String, Str
             let fingerprint = target.fingerprint.clone();
             let current_url = session.driver.command(Method::GET, &["url"], None)?;
             if current_url.as_str() != Some(session.page.as_str()) { session.refs.clear(); recoverable = true; return Err("The page address changed; look again before clicking.".into()); }
-            if ctx.cancel.is_set() { *state = None; return Err("Stopped before Safari click; session closed.".into()); }
+            if ctx.cancel.is_set() { return Err("Stopped before Safari click; session closed.".into()); }
             for frame in &target.path {
                 session.driver.command(Method::POST, &["frame"], Some(&json!({"id": {(ELEMENT): frame}})))?;
             }
             if safari_origin(&session.driver)? != target.origin { session.refs.clear(); return Err("Frame origin changed; look again.".into()); }
             let current = session.driver.command(Method::POST, &["execute", "sync"], Some(&json!({"script":"const e=arguments[0]; return e.isConnected ? e.outerHTML : null;", "args":[{(ELEMENT): id}]}))).map_err(|e| { if safari_ref_error(&e) { session.refs.clear(); recoverable = true; } e })?;
             if current.as_str() != Some(&fingerprint) { session.refs.clear(); recoverable = true; return Err("The element changed; look again before clicking.".into()); }
-            if ctx.cancel.is_set() { *state = None; return Err("Stopped before Safari click; session closed.".into()); }
+            if ctx.cancel.is_set() { return Err("Stopped before Safari click; session closed.".into()); }
             session.refs.clear();
             if action == "click" {
                 session.driver.command(Method::POST, &["element", &id, "click"], Some(&json!({})))
@@ -959,7 +1018,7 @@ fn safari_run(tool: &str, args: &Value, ctx: &ToolContext) -> Result<String, Str
                 if action == "type" {
                     session.driver.command(Method::POST, &["element", &id, "clear"], Some(&json!({})))
                         .map_err(|e| format!("Safari could not clear the field; it may already have changed: {e}"))?;
-                    if ctx.cancel.is_set() { *state = None; return Err("Stopped before Safari typing; the field was cleared and the session closed.".into()); }
+                    if ctx.cancel.is_set() { return Err("Stopped before Safari typing; the field was cleared and the session closed.".into()); }
                 }
                 session.driver.command(Method::POST, &["element", &id, "value"], Some(&json!({"text": input.unwrap()})))
                     .map_err(|e| if action == "type" { format!("Safari cleared the field, but typing failed; text may have been partially entered: {e}") } else { e })
@@ -969,7 +1028,6 @@ fn safari_run(tool: &str, args: &Value, ctx: &ToolContext) -> Result<String, Str
         _ => Ok(Value::Null),
     };
     if ctx.cancel.is_set() {
-        *state = None;
         return Err("Stopped; Safari's in-flight action may already have taken effect, and its session was closed.".into());
     }
     let result = result?;
@@ -984,7 +1042,7 @@ fn safari_run(tool: &str, args: &Value, ctx: &ToolContext) -> Result<String, Str
     }
     let url = session.driver.command(Method::GET, &["url"], None)?;
     session.page = url.as_str().filter(|url| !url.is_empty()).ok_or("Safari did not return the current page address.")?.to_owned();
-    if ctx.cancel.is_set() { *state = None; return Err("Stopped during Safari action; session closed.".into()); }
+    if ctx.cancel.is_set() { return Err("Stopped during Safari action; session closed.".into()); }
     let session = state.as_mut().unwrap();
     if action == "eval" {
         let text = result.as_str().map(str::to_owned).unwrap_or_else(|| result.to_string());
@@ -1045,12 +1103,20 @@ fn safari_run(tool: &str, args: &Value, ctx: &ToolContext) -> Result<String, Str
     })();
     if let Some(session) = state.as_ref() {
         if let Err(error) = session.driver.command(reqwest::Method::POST, &["frame"], Some(&json!({"id": null}))) {
-            *state = None;
+            safari_remove_session(&mut state);
             return Err(format!("Could not restore Safari's top frame; session closed: {error}"));
         }
     }
-    if done.is_err() && (!recoverable || ctx.cancel.is_set()) { *state = None; }
+    if done.is_err() && (!recoverable || ctx.cancel.is_set()) { safari_remove_session(&mut state); }
     done
+}
+
+// The session lock must be held before taking the preview lock.
+fn safari_remove_session(state: &mut Option<SafariSession>) {
+    if let Some(session) = state.take() {
+        let _guard = safari_preview_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if session.owner == owner_of(shown().load(Ordering::SeqCst)) { safari_invalidate(); }
+    }
 }
 
 #[cfg(test)]
@@ -3567,12 +3633,16 @@ fn owner_of(conversation: u64) -> u64 {
 /// Share one browser between every conversation, or give each its own.
 /// Changing it lets go of what each had.
 pub fn share_browser(share: bool) {
+    let Ok(_guard) = safari_preview_lock().lock() else { return; };
     if shared().swap(share, Ordering::Relaxed) == share {
         return;
     }
+    safari_invalidate();
     // Not on this thread: the browser may be in the middle of an action.
     std::thread::spawn(|| {
         if let Ok(mut safari) = safari_state().lock() {
+            let _guard = safari_preview_lock().lock().unwrap_or_else(|e| e.into_inner());
+            if safari.is_some() { safari_invalidate(); }
             *safari = None;
         }
         if let Ok(mut all) = state().lock() {
@@ -3583,7 +3653,19 @@ pub fn share_browser(share: bool) {
 
 /// Say which conversation the window shows: the panel follows its browser,
 /// or shows none, when it has not used one.
+fn safari_show_conversation(conversation: u64) -> bool {
+    let Ok(_guard) = safari_preview_lock().lock() else { return false; };
+    if shown().load(Ordering::SeqCst) == conversation { return false; }
+    safari_generation().fetch_add(1, Ordering::SeqCst);
+    shown().store(conversation, Ordering::SeqCst);
+    true
+}
+
 pub fn show_conversation(conversation: u64) {
+    if safari_selected() {
+        if safari_show_conversation(conversation) { watch::unfollow(); }
+        return;
+    }
     if shown().swap(conversation, Ordering::Relaxed) == conversation {
         return;
     }
@@ -3604,6 +3686,9 @@ pub fn show_conversation(conversation: u64) {
 /// with an action, or with being closed, cannot say.
 pub fn has_page() -> bool {
     let owner = owner_of(shown().load(Ordering::Relaxed));
+    if safari_selected() {
+        return safari_state().try_lock().is_ok_and(|state| state.as_ref().is_some_and(|session| session.owner == owner));
+    }
     state()
         .try_lock()
         .is_ok_and(|all| all.sessions.iter().any(|session| session.owner == owner))
@@ -3613,6 +3698,9 @@ pub fn has_page() -> bool {
 /// browser was closed for being idle, or `home` if it has none. For the
 /// panel, opened; it returns once the page has loaded.
 pub fn resume(home: &str) -> Result<(), String> {
+    if safari_selected() {
+        return resume_safari(home, safari_preview_token());
+    }
     for_window(|session| {
         let url = session.url();
         if url.is_empty() || url == "about:blank" {
@@ -3621,6 +3709,37 @@ pub fn resume(home: &str) -> Result<(), String> {
         Ok(String::new())
     })
     .map(drop)
+}
+
+/// Resume only the Safari preview captured when the request was made.
+pub fn resume_safari(home: &str, token: (u64, u64)) -> Result<(), String> {
+        let mut state = safari_state().lock().map_err(|_| "Safari session lock failed")?;
+        let owner = {
+            let _guard = safari_preview_lock().lock().map_err(|_| "Safari preview lock failed")?;
+            if (shown().load(Ordering::SeqCst), safari_generation().load(Ordering::SeqCst)) != token {
+                return Err("Safari preview changed.".into());
+            }
+            owner_of(token.0)
+        };
+        if state.as_ref().is_some_and(|session| session.owner != owner) {
+            return Err("Safari is already in use by another conversation; its session is not shared.".into());
+        }
+        if state.is_none() {
+            let url = address(home, &crate::redact::secrets())?;
+            let mut driver = crate::webdriver::SafariDriver::start()?;
+            driver.create_session()?;
+            driver.command(reqwest::Method::POST, &["url"], Some(&json!({"url": url})))?;
+            let page = driver.command(reqwest::Method::GET, &["url"], None)?.as_str().unwrap_or_default().to_owned();
+            // Hold state before preview, as in the other session-removal paths.
+            let _guard = safari_preview_lock().lock().map_err(|_| "Safari preview lock failed")?;
+            if (shown().load(Ordering::SeqCst), safari_generation().load(Ordering::SeqCst)) != token
+                || owner_of(token.0) != owner {
+                return Err("Safari preview changed.".into());
+            }
+            *state = Some(SafariSession { owner, driver, page, refs: HashMap::new(), next_ref: 1, used: Instant::now() });
+            safari_idle_watch();
+        }
+        Ok(())
 }
 
 /// When the agent last used the browser, if it has.
@@ -3673,9 +3792,19 @@ fn close_when_idle(started: u64) {
 
 /// Let go of a conversation's private browser, as when it is deleted.
 pub fn forget(conversation: u64) {
+    if safari_selected() {
+        let _guard = safari_preview_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if owner_of(conversation) == owner_of(shown().load(Ordering::SeqCst)) {
+            safari_invalidate();
+        }
+    }
     std::thread::spawn(move || {
         if let Ok(mut safari) = safari_state().lock() {
             if safari.as_ref().is_some_and(|s| s.owner == owner_of(conversation)) {
+                let _guard = safari_preview_lock().lock().unwrap_or_else(|e| e.into_inner());
+                if safari.as_ref().is_some_and(|s| s.owner == owner_of(shown().load(Ordering::SeqCst))) {
+                    safari_invalidate();
+                }
                 *safari = None;
             }
         }
@@ -3899,7 +4028,7 @@ fn headless() -> bool {
 /// Whether the browser has a window of its own, or is shown only in
 /// Letronna's window.
 pub fn has_window() -> bool {
-    own_window().load(Ordering::Relaxed)
+    safari_selected() || own_window().load(Ordering::Relaxed)
 }
 
 /// Give the browser a window of its own, or take it away, keeping the page
@@ -3907,6 +4036,7 @@ pub fn has_window() -> bool {
 /// started again on its profile, which keeps every sign-in made there;
 /// private browsers are kept in memory only, and are not kept.
 pub fn give_window(window: bool) -> Result<(), String> {
+    if safari_selected() { return Err("Safari uses its own window; this control is unavailable.".into()); }
     if window && remote_address().is_some() {
         return Err("The browser is elsewhere, so it has no window here.".into());
     }
@@ -3941,6 +4071,7 @@ pub fn give_window(window: bool) -> Result<(), String> {
 /// Open an address the user typed in the window, starting the browser if it
 /// is not running. The page loads in front of them; nothing waits for it.
 pub fn visit(raw: &str) -> Result<(), String> {
+    if safari_selected() { return Err("Use Safari's own window to navigate; the panel is read-only.".into()); }
     let raw = raw.trim();
     let bare = !raw.contains("://");
     // Typed with no scheme, this machine or one on its network by number is
@@ -11177,5 +11308,44 @@ mod tests {
             close_left_over();
             assert!(!reach.alive(), "the left over browser still answers");
         }
+    }
+}
+
+#[cfg(test)]
+mod safari_preview_tests {
+    use super::*;
+
+    #[test]
+    fn switching_owner_invalidates_delayed_frames_even_after_switching_back() {
+        let original = shown().load(Ordering::SeqCst);
+        let first = original.wrapping_add(1);
+        let second = original.wrapping_add(2);
+        assert!(safari_show_conversation(first));
+        let captured = safari_generation().load(Ordering::SeqCst);
+        assert!(safari_preview_current(captured));
+        assert!(!safari_show_conversation(first));
+        assert!(safari_preview_current(captured));
+        assert!(safari_show_conversation(second));
+        assert!(!safari_preview_current(captured));
+        assert_eq!(resume_safari("about:blank", (first, captured)).unwrap_err(), "Safari preview changed.");
+        let second_frame = safari_generation().load(Ordering::SeqCst);
+        assert!(safari_show_conversation(first));
+        assert!(!safari_preview_current(captured));
+        assert!(!safari_preview_current(second_frame));
+
+        // A resume queued behind another Safari operation must not create a
+        // session after the panel has switched to another conversation.
+        let token = safari_preview_token();
+        let state = safari_state().lock().unwrap();
+        let (started, waiting) = std::sync::mpsc::channel();
+        let resume = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            resume_safari("about:blank", token)
+        });
+        waiting.recv().unwrap();
+        assert!(safari_show_conversation(second));
+        drop(state);
+        assert_eq!(resume.join().unwrap().unwrap_err(), "Safari preview changed.");
+        safari_show_conversation(original);
     }
 }

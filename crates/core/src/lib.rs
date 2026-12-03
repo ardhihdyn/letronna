@@ -103,6 +103,7 @@ mod requirements;
 pub mod retry;
 pub mod review;
 pub mod sandbox;
+mod safari_screenshot;
 mod scan;
 pub mod schedule;
 #[cfg(feature = "workflows")]

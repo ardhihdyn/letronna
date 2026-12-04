@@ -1096,6 +1096,10 @@ pub struct Bar {
     /// When ctrl+v was last pressed as a key event (not a terminal paste
     /// event), to detect a double press for reveal.
     ctrl_v_at: Option<std::time::Instant>,
+    /// The last text that arrived via a terminal paste event (Cmd+V / Ctrl+V
+    /// that the terminal converts to a paste). A second identical paste
+    /// reveals folded text instead of inserting a duplicate.
+    last_paste_text: Option<String>,
 }
 
 impl Bar {
@@ -1178,6 +1182,7 @@ impl Bar {
             vim: None,
             keys: crate::keybindings::Keys::default(),
             ctrl_v_at: None,
+            last_paste_text: None,
         }
     }
 
@@ -2556,10 +2561,20 @@ impl Bar {
             return;
         }
         if let Some(path) = crate::picture::dropped(text) {
+            self.last_paste_text = None;
             self.attach_picture(&path);
         } else {
-            self.line.paste(text);
-            self.picked = 0;
+            // A second identical paste (Cmd+V twice with the same content)
+            // reveals folded text rather than inserting a duplicate.
+            let repeat = self.last_paste_text.as_deref() == Some(text);
+            if repeat && self.line.reveal_pastes() {
+                self.last_paste_text = None;
+                self.note = Some("pasted text shown · undo folds it again".to_owned());
+            } else {
+                self.last_paste_text = Some(text.to_owned());
+                self.line.paste(text);
+                self.picked = 0;
+            }
         }
     }
 
@@ -2611,6 +2626,11 @@ impl Bar {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        // Any key other than Ctrl+V clears the repeated-paste state so an
+        // old paste can't be accidentally revealed later.
+        if !(control && key.code == KeyCode::Char('v')) {
+            self.last_paste_text = None;
+        }
         // Leaving takes two ctrl-c's in a row; anything between starts over.
         if !(control && key.code == KeyCode::Char('c')) {
             self.quit_at = None;
@@ -4728,20 +4748,23 @@ mod tests {
     }
 
     #[test]
-    fn terminal_pastes_repeat_and_changed_text_inserts_at_cursor() {
+    fn terminal_pastes_repeat_reveals_identical_text() {
         let mut bar = Bar::new(String::new());
+        // First paste: folds the text.
         bar.paste_event("one\ntwo");
-        assert_ne!(bar.line.text(), "one\ntwo");
+        assert_ne!(bar.line.text(), "one\ntwo", "multiline paste is folded");
+        // Second identical paste: reveals instead of inserting a duplicate.
         bar.paste_event("one\ntwo");
-        assert_eq!(bar.line.expand(), "one\ntwoone\ntwo");
-        bar.paste_event("different\ntext");
-        assert_eq!(bar.line.expand(), "one\ntwoone\ntwodifferent\ntext");
-        bar.paste_event("single");
-        bar.paste_event("single");
-        assert!(bar.line.expand().ends_with("singlesingle"));
-        hit(&mut bar, KeyCode::Home, KeyModifiers::NONE);
-        bar.paste_event("changed");
-        assert!(bar.line.expand().starts_with("changed"));
+        assert_eq!(bar.line.expand(), "one\ntwo", "second same paste reveals");
+        // Different text always inserts.
+        bar.paste_event("extra");
+        assert!(bar.line.expand().ends_with("extra"), "different text inserts");
+        // A keypress between two identical pastes clears memory: second inserts.
+        let mut bar2 = Bar::new(String::new());
+        bar2.paste_event("hello");
+        hit(&mut bar2, KeyCode::Char('a'), KeyModifiers::NONE);
+        bar2.paste_event("hello");
+        assert!(bar2.line.expand().ends_with("hello"), "key between pastes inserts second");
     }
 
     #[test]

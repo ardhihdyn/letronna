@@ -4454,8 +4454,10 @@ impl Chat {
             return false;
         }
         let near_bottom = self.distance_from_bottom() <= FOLLOW_SLACK;
-        // The offset grows towards zero going up.
-        if offset > self.followed_offset && !near_bottom {
+        // The offset grows towards zero going up. Any upward scroll gesture
+        // stops following immediately, even if only just above the slack
+        // threshold, so the easing does not fight the first scroll.
+        if offset > self.followed_offset {
             self.following = false;
         } else if offset < self.followed_offset && near_bottom {
             self.following = true;

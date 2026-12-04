@@ -72,7 +72,12 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "chat:imagePaste",
         key: "ctrl+v",
-        what: "attach the picture on the clipboard",
+        what: "attach a clipboard picture",
+    },
+    Action {
+        name: "chat:revealPaste",
+        key: "alt+v",
+        what: "show folded pasted text (terminal must send alt+v)",
     },
     Action {
         name: "chat:clearScreen",

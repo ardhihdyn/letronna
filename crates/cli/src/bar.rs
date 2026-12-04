@@ -2101,18 +2101,7 @@ impl Bar {
                 Ok(Event::Paste(text)) => {
                     self.handled += 1;
                     self.focus.touch(std::time::Instant::now());
-                    // Behind a question nobody asked for, a paste is typing
-                    // too, and goes into the box as letters do. A picture
-                    // dragged in arrives as its path; it is attached rather
-                    // than typed.
-                    let open =
-                        (self.choice.is_some() && self.guard.is_none()) || self.switches.is_some();
-                    if let Some(path) = crate::picture::dropped(&text).filter(|_| !open) {
-                        self.attach_picture(&path);
-                    } else if !open {
-                        self.line.paste(&text);
-                        self.picked = 0;
-                    }
+                    self.paste_event(&text);
                 }
                 // Dragging a window edge sends a burst of these, and
                 // restoring one sends several at once. Note it and deal with
@@ -2557,6 +2546,19 @@ impl Bar {
         matches
     }
 
+    fn paste_event(&mut self, text: &str) {
+        let open = (self.choice.is_some() && self.guard.is_none()) || self.switches.is_some();
+        if open {
+            return;
+        }
+        if let Some(path) = crate::picture::dropped(text) {
+            self.attach_picture(&path);
+        } else {
+            self.line.paste(text);
+            self.picked = 0;
+        }
+    }
+
     fn key(&mut self, key: KeyEvent) {
         // Windows reports press and release; act on one of them.
         if key.kind != KeyEventKind::Press {
@@ -2691,7 +2693,15 @@ impl Bar {
             }
             // Open or fold the latest thinking, as Claude Code's ctrl+o does.
             KeyCode::Char('o') if control => crate::screen::toggle_last(),
-            // A picture on the clipboard goes with the next message.
+            // Terminal paste events do not identify the key that caused them.
+            // Keep image paste independent; Alt+V explicitly reveals text.
+            KeyCode::Char('v') if alt && !control => {
+                if self.line.reveal_pastes() {
+                    self.note = Some("pasted text shown · undo folds it again".to_owned());
+                } else {
+                    self.note = Some("no folded paste in the draft".to_owned());
+                }
+            }
             KeyCode::Char('v') if control => self.paste_picture(),
             // To the shell, as ctrl-z does in a terminal raw mode keeps it
             // from; fg brings the session back.
@@ -4695,6 +4705,41 @@ mod tests {
             card.contains("ctrl+x") && card.contains("runs /compact"),
             "{card}"
         );
+    }
+
+    #[test]
+    fn terminal_pastes_repeat_and_changed_text_inserts_at_cursor() {
+        let mut bar = Bar::new(String::new());
+        bar.paste_event("one\ntwo");
+        assert_ne!(bar.line.text(), "one\ntwo");
+        bar.paste_event("one\ntwo");
+        assert_eq!(bar.line.expand(), "one\ntwoone\ntwo");
+        bar.paste_event("different\ntext");
+        assert_eq!(bar.line.expand(), "one\ntwoone\ntwodifferent\ntext");
+        bar.paste_event("single");
+        bar.paste_event("single");
+        assert!(bar.line.expand().ends_with("singlesingle"));
+        hit(&mut bar, KeyCode::Home, KeyModifiers::NONE);
+        bar.paste_event("changed");
+        assert!(bar.line.expand().starts_with("changed"));
+    }
+
+    #[test]
+    fn reveal_key_after_terminal_paste_does_not_attach() {
+        let mut bar = Bar::new(String::new());
+        bar.paste_event("one\ntwo");
+        hit(&mut bar, KeyCode::Char('v'), KeyModifiers::ALT);
+        assert_eq!(bar.line.text(), "one\ntwo");
+    }
+
+    #[test]
+    fn alt_v_reveals_pastes_and_can_be_undone() {
+        let mut bar = Bar::new(String::new());
+        bar.line.paste("one\ntwo");
+        hit(&mut bar, KeyCode::Char('v'), KeyModifiers::ALT);
+        assert_eq!(bar.line.text(), "one\ntwo");
+        assert!(bar.line.undo());
+        assert_eq!(bar.line.expand(), "one\ntwo");
     }
 
     #[test]

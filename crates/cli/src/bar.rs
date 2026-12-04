@@ -2574,6 +2574,9 @@ impl Bar {
                 self.last_paste_text = Some(text.to_owned());
                 self.line.paste(text);
                 self.picked = 0;
+                if text.contains('\n') {
+                    self.note = Some("text pasted · paste again to reveal".to_owned());
+                }
             }
         }
     }

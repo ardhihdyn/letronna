@@ -1093,6 +1093,9 @@ pub struct Bar {
     status: Option<String>,
     /// The keys moved in keybindings.json.
     keys: crate::keybindings::Keys,
+    /// When ctrl+v was last pressed as a key event (not a terminal paste
+    /// event), to detect a double press for reveal.
+    ctrl_v_at: Option<std::time::Instant>,
 }
 
 impl Bar {
@@ -1174,6 +1177,7 @@ impl Bar {
             copied_at: None,
             vim: None,
             keys: crate::keybindings::Keys::default(),
+            ctrl_v_at: None,
         }
     }
 
@@ -2693,8 +2697,7 @@ impl Bar {
             }
             // Open or fold the latest thinking, as Claude Code's ctrl+o does.
             KeyCode::Char('o') if control => crate::screen::toggle_last(),
-            // Terminal paste events do not identify the key that caused them.
-            // Keep image paste independent; Alt+V explicitly reveals text.
+            // Alt+V still works as an explicit reveal shortcut.
             KeyCode::Char('v') if alt && !control => {
                 if self.line.reveal_pastes() {
                     self.note = Some("pasted text shown · undo folds it again".to_owned());
@@ -2702,7 +2705,24 @@ impl Bar {
                     self.note = Some("no folded paste in the draft".to_owned());
                 }
             }
-            KeyCode::Char('v') if control => self.paste_picture(),
+            // Ctrl+V as a key event (distinct from a terminal Event::Paste)
+            // is safe to double-detect: first press arms a timer; a second
+            // press within two seconds reveals folded pasted text instead of
+            // attaching an image.
+            KeyCode::Char('v') if control => {
+                const DOUBLE_V: std::time::Duration = std::time::Duration::from_secs(2);
+                let now = std::time::Instant::now();
+                let second_press = self
+                    .ctrl_v_at
+                    .take()
+                    .is_some_and(|t| now.saturating_duration_since(t) < DOUBLE_V);
+                if second_press && self.line.reveal_pastes() {
+                    self.note = Some("pasted text shown · undo folds it again".to_owned());
+                } else {
+                    self.ctrl_v_at = Some(now);
+                    self.paste_picture();
+                }
+            }
             // To the shell, as ctrl-z does in a terminal raw mode keeps it
             // from; fg brings the session back.
             #[cfg(unix)]

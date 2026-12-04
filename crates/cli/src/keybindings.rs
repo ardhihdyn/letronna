@@ -77,7 +77,7 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "chat:revealPaste",
         key: "alt+v",
-        what: "show folded pasted text (terminal must send alt+v)",
+        what: "show folded pasted text; ctrl+v twice also reveals it",
     },
     Action {
         name: "chat:clearScreen",

@@ -271,6 +271,7 @@ fn server_row(
         })
     };
     let http = server.transport == "http";
+    let oauth_shown = window.use_keyed_state(key("oauth-shown"), cx, |_, _| false);
     let signing = window.use_keyed_state(key("signing"), cx, |_, _| None::<Signing>);
     let ours = signing.read(cx).clone();
     // One the model started shows here too, for its Cancel and paste.
@@ -316,6 +317,17 @@ fn server_row(
         }
         None => stop.map(|stop| finding_row(stop, &name, &signing, chat, &key, cx)),
     };
+    let oauth_button = http.then(|| {
+        let (oauth_shown, redraw) = (oauth_shown.clone(), redraw.clone());
+        Button::new(key("oauth"))
+            .framed(cx)
+            .xsmall()
+            .label("OAuth app")
+            .on_click(move |_, _, cx| {
+                oauth_shown.update(cx, |shown, _| *shown = !*shown);
+                redraw(cx);
+            })
+    });
     let actions = h_flex()
         .flex_shrink_0()
         .items_center()
@@ -324,6 +336,7 @@ fn server_row(
         .child(remove)
         .children(tools_button)
         .children(log_button)
+        .children(oauth_button)
         .children(sign_in)
         .children(sign_out)
         .children(reconnect)
@@ -360,6 +373,9 @@ fn server_row(
                 .map(|error| div().text_xs().text_color(cx.theme().danger).child(error)),
         )
         .children(waiting_panel)
+        .when(http && *oauth_shown.read(cx), |row| {
+            row.child(oauth_panel(&name, &key, &trouble, &waiting, chat, window, cx))
+        })
         .when(open, |row| {
             row.child(
                 div()
@@ -782,6 +798,104 @@ fn submit(
     }
     trouble.update(cx, |trouble, _| *trouble = done.err());
     chat.update(cx, |_, cx| cx.notify());
+}
+
+/// A panel for entering a custom OAuth app client id and secret, so the user
+/// can register their own Figma (or other OAuth) app and use it here instead
+/// of Letronna auto-registering. The values go into mcp.json under `oauth`.
+fn oauth_panel(
+    name: &str,
+    key: &dyn Fn(&str) -> SharedString,
+    trouble: &Entity<Option<String>>,
+    waiting: &Entity<bool>,
+    chat: &Entity<Chat>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let current_id = letronna_core::mcp::oauth_client_id(name).unwrap_or_default();
+    let id_field = window.use_keyed_state(key("oauth-id"), cx, |window, cx| {
+        InputState::new(window, cx).placeholder("Client ID")
+    });
+    // Pre-fill from mcp.json on first draw (use_keyed_state only runs the
+    // closure once, so the field keeps whatever the user typed after that).
+    if id_field.read(cx).value().is_empty() && !current_id.is_empty() {
+        let current_id = current_id.clone();
+        id_field.update(cx, |f, cx| f.set_value(&current_id, window, cx));
+    }
+    let secret_field = window.use_keyed_state(key("oauth-secret"), cx, |window, cx| {
+        InputState::new(window, cx)
+            .placeholder("Client Secret")
+            .masked(true)
+    });
+    let save = {
+        let (name, id_field, secret_field, trouble, waiting, chat) = (
+            name.to_owned(),
+            id_field.clone(),
+            secret_field.clone(),
+            trouble.clone(),
+            waiting.clone(),
+            chat.clone(),
+        );
+        Button::new(key("oauth-save"))
+            .framed(cx)
+            .xsmall()
+            .label("Save & reconnect")
+            .on_click(move |_, _, cx| {
+                let id = id_field.read(cx).value().trim().to_owned();
+                let secret = secret_field.read(cx).value().trim().to_owned();
+                let done = letronna_core::mcp::set_oauth_credentials(
+                    &name,
+                    if id.is_empty() { None } else { Some(&id) },
+                    if secret.is_empty() { None } else { Some(&secret) },
+                );
+                acted(done, &chat, &trouble, &waiting, cx);
+            })
+    };
+    let clear = {
+        let (name, id_field, secret_field, trouble, waiting, chat) = (
+            name.to_owned(),
+            id_field.clone(),
+            secret_field.clone(),
+            trouble.clone(),
+            waiting.clone(),
+            chat.clone(),
+        );
+        Button::new(key("oauth-clear"))
+            .framed(cx)
+            .xsmall()
+            .label("Clear")
+            .on_click(move |_, window, cx| {
+                id_field.update(cx, |f, cx| f.set_value("", window, cx));
+                secret_field.update(cx, |f, cx| f.set_value("", window, cx));
+                let done =
+                    letronna_core::mcp::set_oauth_credentials(&name, None, None);
+                acted(done, &chat, &trouble, &waiting, cx);
+            })
+    };
+    v_flex()
+        .gap_1p5()
+        .mt_1()
+        .pt_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                    "Use your own OAuth app instead of the default. Register at the \
+                     provider's developer console, set the redirect URI to \
+                     http://localhost:PORT/callback (the port Letronna prints on sign-in), \
+                     then paste the credentials here.",
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .child(Input::new(&id_field).small().flex_1())
+                .child(Input::new(&secret_field).small().flex_1()),
+        )
+        .child(h_flex().gap_1().child(save).child(clear))
 }
 
 /// A sign-in still finding where to go, with a Cancel that gives it up.

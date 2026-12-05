@@ -1025,6 +1025,57 @@ pub(crate) fn edit_server(
     })
 }
 
+/// Set or clear the OAuth client id and secret for a server in mcp.json.
+/// Pass `None` for either to remove that field. Triggers a reconnect.
+pub fn set_oauth_credentials(
+    name: &str,
+    client_id: Option<&str>,
+    client_secret: Option<&str>,
+) -> Result<(), String> {
+    edit_server(name, |server| {
+        let obj = server
+            .as_object_mut()
+            .ok_or_else(|| format!("{name} is not an object in mcp.json"))?;
+        let oauth = obj
+            .entry("oauth")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| format!("{name}.oauth is not an object in mcp.json"))?;
+        match client_id {
+            Some(id) => {
+                oauth.insert("clientId".into(), Value::String(id.to_owned()));
+            }
+            None => {
+                oauth.remove("clientId");
+            }
+        }
+        match client_secret {
+            Some(secret) => {
+                oauth.insert("clientSecret".into(), Value::String(secret.to_owned()));
+            }
+            None => {
+                oauth.remove("clientSecret");
+            }
+        }
+        // Remove empty oauth object so mcp.json stays tidy.
+        if oauth.is_empty() {
+            obj.remove("oauth");
+        }
+        Ok(())
+    })?;
+    reload().map(drop)
+}
+
+/// Read the current oauth.clientId for a server from mcp.json, if any.
+pub fn oauth_client_id(name: &str) -> Option<String> {
+    configured_server(name)
+        .ok()?
+        .get("oauth")
+        .and_then(|o| o.get("clientId"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+}
+
 /// Where the servers are listed.
 pub fn config_path() -> std::path::PathBuf {
     crate::chat::data_dir().join("mcp.json")

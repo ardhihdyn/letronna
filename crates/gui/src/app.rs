@@ -4454,14 +4454,10 @@ impl Chat {
             return false;
         }
         let near_bottom = self.distance_from_bottom() <= FOLLOW_SLACK;
-        // The offset grows towards zero going up. Stop following only when
-        // the scroll moved upward by more than a tiny amount (layout reflow
-        // during streaming can nudge the offset by a pixel or two, which must
-        // not count as a deliberate scroll), and we are not already near the
-        // bottom (where the easing itself can transiently exceed the previous
-        // offset as it settles).
-        const SCROLL_NOISE: Pixels = px(4.);
-        if offset > self.followed_offset + SCROLL_NOISE && !near_bottom {
+        // The offset grows towards zero going up. Any upward scroll gesture
+        // stops following immediately, even if only just above the slack
+        // threshold, so the easing does not fight the first scroll.
+        if offset > self.followed_offset {
             self.following = false;
         } else if offset < self.followed_offset && near_bottom {
             self.following = true;

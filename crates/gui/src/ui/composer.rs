@@ -1395,14 +1395,14 @@ impl Chat {
                     quote_preview(quote).map(|preview| {
                         h_flex().items_center().gap_2().px_3().pt_2().text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(div().flex_1().child(format!("Quoting: {preview}")))
-                            .child(Button::new(("remove-quote", index)).plain(cx).xsmall().label("Remove")
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("Quoting: {preview}")))
+                            .child(div().flex_shrink_0().child(Button::new(("remove-quote", index)).plain(cx).xsmall().label("Remove")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(draft) = this.draft_quotes.get_mut(&this.draft_for) {
                                         if index < draft.quotes.len() { draft.quotes.remove(index); }
                                     }
                                     cx.notify();
-                                })))
+                                }))))
                     })
                 }).collect::<Vec<_>>()
             }))

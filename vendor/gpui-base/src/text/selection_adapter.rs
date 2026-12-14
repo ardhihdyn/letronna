@@ -81,6 +81,10 @@ pub(super) struct TextViewSelectionAdapter {
 }
 
 impl TextViewSelectionAdapter {
+    pub(super) fn entity_id(&self) -> gpui::EntityId {
+        self.selection.entity_id()
+    }
+
     pub(super) fn new(view: WeakEntity<TextViewState>, cx: &mut App) -> Self {
         let selection = TextSelectionHandle::new("", cx);
         let selection_id = selection.entity_id();

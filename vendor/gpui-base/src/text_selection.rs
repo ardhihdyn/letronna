@@ -812,8 +812,17 @@ impl TextSelectionHandle {
 
     /// Marks participant-local selection, such as select-all, as active.
     pub fn set_local_selection(&self, active: bool, cx: &mut App) {
-        self.0
-            .update(cx, |state, _| state.set_local_selection(active));
+        self.0.update(cx, |state, _| state.set_local_selection(active));
+        if cx.has_global::<SelectionStateRegistry>() {
+            let states = cx.global::<SelectionStateRegistry>().0.values()
+                .filter_map(WeakEntity::upgrade).collect::<Vec<_>>();
+            for state in states {
+                if state.read(cx).participants.contains_key(&self.entity_id()) {
+                    let entity_id = state.entity_id();
+                    cx.defer(move |cx| cx.notify(entity_id));
+                }
+            }
+        }
     }
 
     /// Returns whether participant-local selection is active.
@@ -1359,6 +1368,7 @@ impl WindowSelectionState {
     }
 
     fn clear_state(&mut self, cx: &mut App) -> Vec<ClearHandler> {
+        self.selection_changed(cx);
         self.stop_anchor_auto_scroll(cx);
         self.anchor = None;
         self.cursor = None;
@@ -1388,6 +1398,12 @@ impl WindowSelectionState {
     /// last frame, so they render once more. A participant under a cached
     /// view would otherwise not, and the next frame would replay this one,
     /// with no hitbox where a handle is.
+    fn selection_changed(&self, cx: &mut App) {
+        if let Some(entity_id) = self.entity_id {
+            cx.defer(move |cx| cx.notify(entity_id));
+        }
+    }
+
     fn touch_changed(&self, cx: &mut App) {
         let participants = self
             .participants
@@ -2042,7 +2058,11 @@ impl WindowSelectionState {
                 snapshot.coverage = self.coverage_for(*id);
                 snapshot
             });
+            let changed = participant.read(cx).snapshot != participant_snapshot;
             participant.update(cx, |state, cx| state.set_snapshot(participant_snapshot, cx));
+            if changed {
+                self.selection_changed(cx);
+            }
         }
     }
 
@@ -2317,10 +2337,35 @@ impl TextSelection {
         resolve_copy_items(items, cx)
     }
 
+    /// Returns the two participant identities of a geometric selection.
+    pub fn selection_owners(window: &mut Window, cx: &mut App) -> Option<(EntityId, EntityId)> {
+        let state = live_text_selection_state(window, cx)?;
+        let snapshot = state.read(cx).snapshot()?;
+        Some((snapshot.anchor().entity_id()?, snapshot.cursor().entity_id()?))
+    }
+
+    /// Whether every participant contributing to the copy selection is `owner`.
+    pub fn selection_owned_by(owner: EntityId, window: &mut Window, cx: &mut App) -> bool {
+        let Some(state) = live_text_selection_state(window, cx) else {
+            return false;
+        };
+        let state = state.read(cx);
+        let mut selected = state.participants.iter().filter_map(|(id, registration)| {
+            let participant = registration.participant.upgrade()?;
+            participant.read(cx).copy_item(registration.registration.document_order).map(|_| *id)
+        });
+        selected.next() == Some(owner) && selected.all(|id| id == owner)
+    }
+
     /// Returns whether the window has a geometry selection or any participant
     /// has an active participant-local selection such as select-all.
     pub fn has_selection(window: &mut Window, cx: &mut App) -> bool {
         live_text_selection_state(window, cx).is_some_and(|state| state.read(cx).has_selection(cx))
+    }
+
+    /// Whether a text-selection pointer gesture is currently active.
+    pub fn is_selecting(window: &mut Window, cx: &mut App) -> bool {
+        live_text_selection_state(window, cx).is_some_and(|state| state.read(cx).is_selecting)
     }
 
     /// Clears window selection and every participant's local selection.
@@ -2346,6 +2391,18 @@ impl TextSelection {
         }
     }
 
+    /// Observes window selection changes, including participant-local selections.
+    /// Notifications are deferred until the selection state can be read safely.
+    pub fn observe_selection(
+        window: &Window,
+        cx: &mut App,
+        callback: impl Fn(&mut App) + 'static,
+    ) -> Subscription {
+        let state = WindowSelectionState::acquire(window.window_handle().window_id(), cx);
+        let observer = cx.observe(&state, move |_, cx| callback(cx));
+        Subscription::join(observer, Subscription::new(move || drop(state)))
+    }
+
     /// Calls `callback` whenever the touch selection changes: it appears, its
     /// handles move, its menu opens or closes, or it goes away. Whoever draws
     /// the handles and the menu re-renders from here.
@@ -2355,7 +2412,8 @@ impl TextSelection {
         callback: impl Fn(&mut App) + 'static,
     ) -> Subscription {
         let state = WindowSelectionState::acquire(window.window_handle().window_id(), cx);
-        cx.observe(&state, move |_, cx| callback(cx))
+        let observer = cx.observe(&state, move |_, cx| callback(cx));
+        Subscription::join(observer, Subscription::new(move || drop(state)))
     }
 
     /// Returns the selection a long press made, laid out for its handles and
@@ -3758,6 +3816,8 @@ mod tests {
         });
         cx.update(|window, cx| {
             let selection = view.read(cx).selection.clone();
+            let owner = selection.entity_id();
+            let other = TextSelectionHandle::new("other", cx);
             let selection_state = WindowSelectionState::ensure(window, cx);
             selection_state.update(cx, |selection_state, cx| {
                 FakeParticipant { selection }.register(
@@ -3767,18 +3827,74 @@ mod tests {
                     0,
                     cx,
                 );
+                FakeParticipant { selection: other.clone() }.register(
+                    selection_state, 30., TextSelectionScopeId::default(), 1, cx,
+                );
                 selection_state.begin(point(px(1.), px(1.)), false, cx);
                 selection_state.update(point(px(8.), px(1.)), cx);
             });
 
             assert!(TextSelection::has_selection(window, cx));
             assert_eq!(TextSelection::selected_text(window, cx), "copied");
+            assert!(TextSelection::is_selecting(window, cx));
+            assert!(TextSelection::selection_owned_by(owner, window, cx));
+            other.set_local_selection(true, cx);
+            assert!(!TextSelection::selection_owned_by(owner, window, cx));
+            other.set_local_selection(false, cx);
             TextSelection::end(window, cx);
             assert!(TextSelection::has_selection(window, cx));
+            assert!(!TextSelection::is_selecting(window, cx));
             TextSelection::clear(window, cx);
             assert!(!TextSelection::has_selection(window, cx));
             assert_eq!(TextSelection::selected_text(window, cx), "");
         });
+    }
+
+    #[gpui::test]
+    fn observers_before_first_layer_retain_and_release_state(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| ToggleSelectionElementView {
+            enabled: false,
+            selection: TextSelectionHandle::new("observed", cx),
+        });
+        let selection_count = Rc::new(Cell::new(0));
+        let touch_count = Rc::new(Cell::new(0));
+        let (selection_observer, touch_observer, weak) = cx.update(|window, cx| {
+            let count = selection_count.clone();
+            let selection_observer = TextSelection::observe_selection(window, cx, move |_| {
+                count.set(count.get() + 1);
+            });
+            let count = touch_count.clone();
+            let touch_observer = TextSelection::observe_touch_selection(window, cx, move |_| {
+                count.set(count.get() + 1);
+            });
+            let weak = WindowSelectionState::existing(window, cx).unwrap().downgrade();
+            (selection_observer, touch_observer, weak)
+        });
+        cx.update(|window, cx| {
+            assert!(weak.upgrade().is_some());
+            view.update(cx, |view, cx| {
+                view.enabled = true;
+                cx.notify();
+            });
+            let _ = window.draw(cx);
+            assert_eq!(WindowSelectionState::existing(window, cx).unwrap().entity_id(), weak.entity_id());
+            view.read(cx).selection.set_local_selection(true, cx);
+        });
+        cx.run_until_parked();
+        assert!(selection_count.get() > 0);
+        assert!(touch_count.get() > 0);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.enabled = false;
+                cx.notify();
+            });
+            let _ = window.draw(cx);
+        });
+        drop(selection_observer);
+        assert!(weak.upgrade().is_some());
+        drop(touch_observer);
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none());
     }
 
     #[gpui::test]

@@ -145,6 +145,7 @@ pub struct TextView {
     format: Option<TextViewFormat>,
     text: Option<SharedString>,
     pub(crate) state: Option<Entity<TextViewState>>,
+    selection_owner: Option<Rc<std::cell::Cell<Option<gpui::EntityId>>>>,
     text_view_style: Option<TextViewStyle>,
     style: StyleRefinement,
     selectable: bool,
@@ -192,6 +193,7 @@ impl TextView {
             state: Some(state.clone()),
             format: None,
             text: None,
+            selection_owner: None,
             text_view_style: None,
             style: StyleRefinement::default(),
             selectable: true,
@@ -215,6 +217,7 @@ impl TextView {
             id: id.into(),
             format: Some(TextViewFormat::Markdown),
             text: Some(markdown.into()),
+            selection_owner: None,
             text_view_style: None,
             style: StyleRefinement::default(),
             state: None,
@@ -233,12 +236,19 @@ impl TextView {
         }
     }
 
+    /// Receives this view's selection participant identity during layout.
+    pub fn selection_owner(mut self, owner: Rc<std::cell::Cell<Option<gpui::EntityId>>>) -> Self {
+        self.selection_owner = Some(owner);
+        self
+    }
+
     /// Create a new html text view.
     pub fn html(id: impl Into<ElementId>, html: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             format: Some(TextViewFormat::Html),
             text: Some(html.into()),
+            selection_owner: None,
             text_view_style: None,
             style: StyleRefinement::default(),
             state: None,
@@ -627,6 +637,10 @@ impl Element for TextView {
             self.state = Some(state.clone());
             state
         };
+
+        if let Some(owner) = &self.selection_owner {
+            owner.set(Some(state.read(cx).selection_adapter.entity_id()));
+        }
 
         // `max_lines` needs the whole document laid out to snap the clip to a
         // whole line, so it only applies to the fit-content mode.

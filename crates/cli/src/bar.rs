@@ -6169,6 +6169,10 @@ mod tests {
         };
         let wide = card(120, 16);
         assert!(wide.iter().any(|row| row.contains("shift+tab")), "{wide:?}");
+        assert!(
+            wide.iter().any(|row| row.contains("ctrl+v, alt+v")),
+            "{wide:?}"
+        );
         assert!(!wide.last().unwrap().contains("more"), "{wide:?}");
         let short = card(80, 8);
         assert!(short.last().unwrap().contains("more in /help"), "{short:?}");

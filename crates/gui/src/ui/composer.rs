@@ -141,7 +141,7 @@ pub(crate) fn upgrade_button(id: &'static str, cx: &App) -> Button {
         .plain(cx)
         .xsmall()
         .text_color(cx.theme().link)
-        .label("Upgrade subscription")
+        .label(tr("Upgrade subscription"))
         .on_click(|_, _, cx| cx.open_url(&letronna_core::auth::checkout()))
 }
 
@@ -342,7 +342,7 @@ impl Chat {
                 Some(other) => format!("Hosted models need a subscription — try {other}").into(),
                 None => "Hosted models need a subscription — upgrade first".into(),
             },
-            false => self.greeting.into(),
+            false => tr(self.greeting).into(),
         };
         // Set only on a change: setting it redraws the box.
         if self.placeholder != wanted {
@@ -382,7 +382,9 @@ impl Chat {
     /// provider's accounts.
     fn listed_models(&self) -> Vec<(String, String)> {
         let (on, current) = self.store.model(self.store.active);
-        letronna_core::gateway::one_per_provider(self.models.clone(), (on, current))
+        let mut models = self.models.clone();
+        self.store.settings.add_custom_models(&mut models);
+        letronna_core::gateway::one_per_provider(models, (on, current))
     }
 
     /// A chip for each provider over the model list, and All, to narrow it
@@ -404,7 +406,7 @@ impl Chat {
                 Button::new("provider-all")
                     .plain(cx)
                     .xsmall()
-                    .label("All")
+                    .label(tr("All"))
                     .selected(self.model_provider.is_none())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.model_provider = None;
@@ -437,8 +439,7 @@ impl Chat {
         let query = query.to_lowercase();
         // A model on several accounts of one provider is listed once: the
         // router moves to the others when that one runs out.
-        let mut ids =
-            letronna_core::gateway::one_per_provider(self.models.clone(), (&on, &current));
+        let mut ids = self.listed_models();
         // The model in use stays on the list even when its gateway did not
         // offer it, or the picker could not show what is picked.
         if !current.is_empty() && !ids.iter().any(|(g, m)| *g == on && *m == current) {
@@ -516,11 +517,11 @@ impl Chat {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.loading_models {
-                        "Loading models…"
+                        tr("Loading models…")
                     } else if self.models.is_empty() {
-                        "No models yet. Set up a gateway in Settings."
+                        tr("No models yet. Set up a gateway in Settings.")
                     } else {
-                        "No models match"
+                        tr("No models match")
                     }),
             );
         }
@@ -586,7 +587,7 @@ impl Chat {
                                     div()
                                         .flex_shrink_0()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child("Free today"),
+                                        .child(tr("Free today")),
                                 )
                             }),
                     )
@@ -750,7 +751,7 @@ impl Chat {
                 Button::new(("model-kind", i))
                     .plain(cx)
                     .xsmall()
-                    .label(label)
+                    .label(tr(label))
                     .selected(self.model_kind == kind)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.model_kind = kind;
@@ -788,7 +789,7 @@ impl Chat {
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Hosted models need a subscription"),
+                            .child(tr("Hosted models need a subscription")),
                     )
                     .child(upgrade_button("media-upgrade", cx)),
             );
@@ -1085,8 +1086,8 @@ impl Chat {
             .xsmall()
             .tooltip(format!(
                 "{} mode: {}. Click to change.",
-                mode.label(),
-                mode.about()
+                tr(mode.label()),
+                tr(mode.about())
             ))
             .text_color(if mode == Mode::Default {
                 cx.theme().muted_foreground
@@ -1100,7 +1101,7 @@ impl Chat {
                     .gap_1()
                     .items_center()
                     .child(Icon::new(icon).size_3())
-                    .when(mode != Mode::Default, |row| row.child(mode.label())),
+                    .when(mode != Mode::Default, |row| row.child(tr(mode.label()))),
             )
             // The popover opens on a mouse press only, so a key opens it here.
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
@@ -1145,7 +1146,7 @@ impl Chat {
                 .fold(menu, |menu, choice| {
                     let chat = chat.clone();
                     menu.item(
-                        PopupMenuItem::new(choice.label())
+                        PopupMenuItem::new(tr(choice.label()))
                             .checked(choice == mode)
                             .on_click(move |_, _, cx| {
                                 chat.update(cx, |this, cx| this.set_mode(choice, cx))
@@ -1154,7 +1155,7 @@ impl Chat {
                 })
                 .separator()
                 .item(
-                    PopupMenuItem::new("Decisions").on_click(move |_, window, cx| {
+                    PopupMenuItem::new(tr("Decisions")).on_click(move |_, window, cx| {
                         decisions.update(cx, |this, cx| {
                             this.show_decisions(this.store.active, window, cx)
                         })
@@ -1207,7 +1208,7 @@ impl Chat {
                 .mr_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Effort"),
+                .child(tr("Effort")),
         );
         for (at, (id, short, label)) in std::iter::once(auto).chain(levels).enumerate() {
             let button = Button::new(("effort-level", at))
@@ -1396,10 +1397,12 @@ impl Chat {
                         h_flex().items_center().gap_2().px_3().pt_2().text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("Quoting: {preview}")))
-                            .child(div().flex_shrink_0().child(Button::new(("remove-quote", index)).plain(cx).xsmall().label("Remove")
+                            .child(div().flex_shrink_0().child(Button::new(("remove-quote", index)).plain(cx).xsmall().label(tr("Remove"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(draft) = this.draft_quotes.get_mut(&this.draft_for) {
-                                        if index < draft.quotes.len() { draft.quotes.remove(index); }
+                                    if let Some(draft) = this.draft_quotes.get_mut(&this.draft_for)
+                                        && index < draft.quotes.len()
+                                    {
+                                        draft.quotes.remove(index);
                                     }
                                     cx.notify();
                                 }))))

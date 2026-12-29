@@ -13,6 +13,31 @@ This file is also the App tab of https://letronna.ai/changelog.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-29
+
+### Added
+- **All** — Choose **Follow system**, **English** or **简体中文** in Settings › Appearance. Simplified Chinese covers navigation, common settings, permission prompts, terminal help and selected messages. Untranslated text stays in English. [#36](https://github.com/gadlus/letronna/issues/36)
+- **App** — Save extra model IDs for each custom API in Settings › Model, even if the server does not list them. Switch models in the composer or command palette without changing the default for new chats. [#26](https://github.com/gadlus/letronna/issues/26)
+
+## [1.1.1] - 2026-12-18
+
+### Fixed
+- **All** — The built-in settings guide fits on one page again, including the Safari instructions, profiles and project settings.
+
+## [1.1.0] - 2026-12-18
+
+### Added
+- **App** — Select part of a message and choose **Quote in reply** to include it in your reply. Your draft stays in the composer.
+- **App** — Edit or remove an MCP server directly in Settings.
+- **Terminal** — Type `@` to search the project for a file and select it from the results.
+- **macOS** — Experimental Safari support includes a read-only preview beside the conversation. Use Safari’s own window to interact with the page.
+- **All** — A paired phone can browse project folders on the computer and choose a model before sending the first prompt.
+
+### Fixed
+- **App** — Image generation through a connected ChatGPT plan works with a zero Letronna credit balance.
+- **App** — Scrolling up while an answer streams lets you read earlier messages without jumping back to the bottom.
+- **macOS** — The app includes the terminal helper that answers a paired phone, fixing a second window opening when the phone connected.
+
 ## [1.0.0] - 2026-11-16
 
 ### Added

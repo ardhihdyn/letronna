@@ -13,6 +13,12 @@ This file is also the App tab of https://letronna.ai/changelog.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-29
+
+### Added
+- **App** — Right-click conversation links or generated files to copy a link or file path. Choose **Open With…** on macOS and Windows or **Open** on Linux. [#35](https://github.com/gadlus/letronna/pull/35)
+- **Terminal** — Press **Alt+V** to expand folded text before sending. Undo folds it again. Pressing **Ctrl+V** twice within two seconds also works if your terminal sends it as a key press. Ordinary repeated pastes insert every copy.
+
 ## [1.2.0] - 2026-12-29
 
 ### Added

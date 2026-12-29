@@ -13,6 +13,12 @@ This file is also the App tab of https://letronna.ai/changelog.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-29
+
+### Added
+- **All** — Choose **Follow system**, **English** or **简体中文** in Settings › Appearance. Simplified Chinese covers navigation, common settings, permission prompts, terminal help and selected messages. Untranslated text stays in English. [#36](https://github.com/gadlus/letronna/issues/36)
+- **App** — Save extra model IDs for each custom API in Settings › Model, even if the server does not list them. Switch models in the composer or command palette without changing the default for new chats. [#26](https://github.com/gadlus/letronna/issues/26)
+
 ## [1.1.1] - 2026-12-18
 
 ### Fixed

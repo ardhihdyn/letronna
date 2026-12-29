@@ -1976,8 +1976,8 @@ pub(crate) const KEYS: &[(&str, &str)] = &[
     ),
     ("drag", "select and copy; a picture dragged in is attached"),
     (
-        "ctrl+v",
-        "attach the picture, or picture files, on the clipboard",
+        "ctrl+v, alt+v",
+        "attach a picture, expand pasted text (also ctrl+v twice)",
     ),
     ("@path", "attach a file, a line range or a folder"),
     ("//", "start a message with one /, as in //tmp is full"),
@@ -2102,7 +2102,7 @@ fn keys() {
         render::line(&format!(
             "{}  {}",
             render::bold(&format!("{key:<width$}")),
-            render::dim(&render::fit(what, room))
+            render::dim(&render::fit(letronna_core::i18n::tr(what), room))
         ));
     }
 }

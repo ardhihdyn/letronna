@@ -4,6 +4,7 @@ Both front ends sit on the same core and share the account, sessions and setting
 
 ## The window
 
+- **Links and files** — Right-click a link in a conversation, activity, approval or file preview to copy it. Right-click a generated file to copy its path. Choose **Open With…** on Windows or macOS to pick an application. On Linux, **Open** uses the system handler when a chooser is unavailable.
 - **Sessions sidebar**: search, pinning and date groups. Each session is its own file, so several windows can run at once.
 - **A session's menu**: right-click a session in the sidebar (on a Mac, a two-finger click or Control-click), press and hold it, or click the `…` that shows when you point at it, to rename, pin, export or delete it. With the sidebar focused (`F6`), `Delete` or `Backspace` deletes the picked session once you confirm. A session with a reply, summary or run going in it is deleted once that stops; one busy elsewhere does not hold it.
 - **Selecting several sessions**: Cmd-click (Ctrl-click on Windows and Linux) or Shift-click sessions in the sidebar, or pick Select in a session's menu. While any are selected, a click ticks a session instead of opening it, and the bar over the list pins, unpins or deletes them all at once; its `…` (or a right-click on a selected session) also names them again, exports them as Markdown into a folder, or selects every session listed. With the sidebar focused, `Space` selects, `Shift+↑`/`Shift+↓` extend, `Cmd+A` selects all, `P` and `Delete` act on the selection, and `Esc` clears it.
@@ -95,6 +96,8 @@ In the terminal, a line starting with `!` runs as a command in the session's fol
 In the terminal, `?` on an empty line shows the keys, and `/help <command>` says more about one command.
 
 In the terminal, Ctrl+V attaches the picture on the clipboard to your next message, and a picture dragged into the window is attached rather than pasted as its path; both go through `/image`.
+
+Press **Alt+V** to expand folded text in the draft. Undo folds it again. If your terminal sends Ctrl+V as a key press, pressing it twice within two seconds also expands the text. The first press still checks the clipboard for pictures. When the terminal handles paste itself, pasting the same text twice inserts both copies.
 
 ## Going back
 

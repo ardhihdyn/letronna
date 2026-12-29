@@ -619,7 +619,7 @@ impl Chat {
 
     /// The open session menu, drawn over everything at the place it opened,
     /// whichever row it came from and wherever that row has moved since.
-    fn open_session_menu_layer(&self) -> Option<impl IntoElement> {
+    pub(crate) fn open_session_menu_layer(&self) -> Option<impl IntoElement> {
         let open = self.session_menu.as_ref()?;
         Some(
             deferred(
@@ -978,7 +978,6 @@ impl Chat {
                     .child(dock.child(self.settings_button(cx))),
             )
             .children(self.ring(crate::ui::keys::Region::Sidebar, cx))
-            .children(self.open_session_menu_layer())
     }
 }
 

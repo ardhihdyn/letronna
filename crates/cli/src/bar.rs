@@ -1093,6 +1093,9 @@ pub struct Bar {
     status: Option<String>,
     /// The keys moved in keybindings.json.
     keys: crate::keybindings::Keys,
+    /// When ctrl+v was last pressed as a key event (not a terminal paste
+    /// event), to detect a double press for reveal.
+    ctrl_v_at: Option<std::time::Instant>,
 }
 
 impl Bar {
@@ -1174,6 +1177,7 @@ impl Bar {
             copied_at: None,
             vim: None,
             keys: crate::keybindings::Keys::default(),
+            ctrl_v_at: None,
         }
     }
 
@@ -2101,18 +2105,7 @@ impl Bar {
                 Ok(Event::Paste(text)) => {
                     self.handled += 1;
                     self.focus.touch(std::time::Instant::now());
-                    // Behind a question nobody asked for, a paste is typing
-                    // too, and goes into the box as letters do. A picture
-                    // dragged in arrives as its path; it is attached rather
-                    // than typed.
-                    let open =
-                        (self.choice.is_some() && self.guard.is_none()) || self.switches.is_some();
-                    if let Some(path) = crate::picture::dropped(&text).filter(|_| !open) {
-                        self.attach_picture(&path);
-                    } else if !open {
-                        self.line.paste(&text);
-                        self.picked = 0;
-                    }
+                    self.paste_event(&text);
                 }
                 // Dragging a window edge sends a burst of these, and
                 // restoring one sends several at once. Note it and deal with
@@ -2557,11 +2550,32 @@ impl Bar {
         matches
     }
 
+    // A terminal paste always inserts its payload, even if two are identical.
+    // Only explicit key presses can reveal folded text.
+    fn paste_event(&mut self, text: &str) {
+        self.ctrl_v_at = None;
+        if (self.choice.is_some() && self.guard.is_none()) || self.switches.is_some() {
+            return;
+        }
+        if let Some(path) = crate::picture::dropped(text) {
+            self.attach_picture(&path);
+        } else {
+            self.line.paste(text);
+            self.picked = 0;
+            if text.lines().count() > 1 {
+                self.note =
+                    Some(letronna_core::i18n::tr("text pasted · alt+v to reveal").to_owned());
+            }
+        }
+    }
+
     fn key(&mut self, key: KeyEvent) {
         // Windows reports press and release; act on one of them.
         if key.kind != KeyEventKind::Press {
             return;
         }
+        // Only consecutive key presses count, including with remapped keys.
+        let previous_v = self.ctrl_v_at.take();
         if self.slider.is_some() {
             self.nudge(key);
             return;
@@ -2691,8 +2705,37 @@ impl Bar {
             }
             // Open or fold the latest thinking, as Claude Code's ctrl+o does.
             KeyCode::Char('o') if control => crate::screen::toggle_last(),
-            // A picture on the clipboard goes with the next message.
-            KeyCode::Char('v') if control => self.paste_picture(),
+            // Alt+V still works as an explicit reveal shortcut.
+            KeyCode::Char('v') if alt && !control => {
+                if self.line.reveal_pastes() {
+                    self.note = Some(
+                        letronna_core::i18n::tr("pasted text shown · undo folds it again")
+                            .to_owned(),
+                    );
+                } else {
+                    self.note =
+                        Some(letronna_core::i18n::tr("no folded paste in the draft").to_owned());
+                }
+            }
+            // Ctrl+V as a key event (distinct from a terminal Event::Paste)
+            // is safe to double-detect: first press arms a timer; a second
+            // press within two seconds reveals folded pasted text instead of
+            // attaching an image.
+            KeyCode::Char('v') if control => {
+                const DOUBLE_V: std::time::Duration = std::time::Duration::from_secs(2);
+                let now = std::time::Instant::now();
+                let second_press =
+                    previous_v.is_some_and(|t| now.saturating_duration_since(t) < DOUBLE_V);
+                if second_press && self.line.reveal_pastes() {
+                    self.note = Some(
+                        letronna_core::i18n::tr("pasted text shown · undo folds it again")
+                            .to_owned(),
+                    );
+                } else {
+                    self.ctrl_v_at = Some(now);
+                    self.paste_picture();
+                }
+            }
             // To the shell, as ctrl-z does in a terminal raw mode keeps it
             // from; fg brings the session back.
             #[cfg(unix)]
@@ -4063,7 +4106,7 @@ fn typing_words_of(text: &str) -> Option<&'static str> {
 fn keys_card(width: usize, rows: usize, moved: &[(String, String)]) -> Vec<String> {
     // The box's own keys, then those keybindings.json moves.
     let keys: Vec<(String, String)> = (crate::commands::KEYS.iter())
-        .map(|(key, what)| (key.to_string(), what.to_string()))
+        .map(|(key, what)| (key.to_string(), letronna_core::i18n::tr(what).to_string()))
         .chain(moved.iter().cloned())
         .collect();
     let width = width.saturating_sub(render::INSIDE.len());
@@ -4695,6 +4738,46 @@ mod tests {
             card.contains("ctrl+x") && card.contains("runs /compact"),
             "{card}"
         );
+    }
+
+    #[test]
+    fn repeated_terminal_pastes_preserve_every_copy() {
+        let mut bar = Bar::new(String::new());
+        bar.paste_event("one\ntwo");
+        bar.paste_event("one\ntwo");
+        bar.paste_event("!");
+        bar.paste_event("!");
+        assert_eq!(bar.line.expand(), "one\ntwoone\ntwo!!");
+        hit(&mut bar, KeyCode::Char('v'), KeyModifiers::ALT);
+        assert_eq!(bar.line.text(), "one\ntwoone\ntwo!!");
+        assert!(bar.line.undo());
+        assert_eq!(bar.line.expand(), "one\ntwoone\ntwo!!");
+    }
+
+    #[test]
+    fn reveal_requires_consecutive_ctrl_v_keys() {
+        let mut bar = Bar::new(String::new());
+        bar.ctrl_v_at = Some(std::time::Instant::now());
+        bar.paste_event("one\ntwo");
+        assert!(bar.ctrl_v_at.is_none());
+        bar.ctrl_v_at = Some(std::time::Instant::now());
+        hit(&mut bar, KeyCode::Char('!'), KeyModifiers::NONE);
+        assert!(bar.ctrl_v_at.is_none());
+        // Stand in for the first press without reading the real clipboard.
+        bar.ctrl_v_at = Some(std::time::Instant::now());
+        hit(&mut bar, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(bar.line.text(), "one\ntwo!");
+        assert!(bar.ctrl_v_at.is_none());
+    }
+
+    #[test]
+    fn alt_v_reveals_pastes_and_can_be_undone() {
+        let mut bar = Bar::new(String::new());
+        bar.line.paste("one\ntwo");
+        hit(&mut bar, KeyCode::Char('v'), KeyModifiers::ALT);
+        assert_eq!(bar.line.text(), "one\ntwo");
+        assert!(bar.line.undo());
+        assert_eq!(bar.line.expand(), "one\ntwo");
     }
 
     #[test]
@@ -6086,6 +6169,10 @@ mod tests {
         };
         let wide = card(120, 16);
         assert!(wide.iter().any(|row| row.contains("shift+tab")), "{wide:?}");
+        assert!(
+            wide.iter().any(|row| row.contains("ctrl+v, alt+v")),
+            "{wide:?}"
+        );
         assert!(!wide.last().unwrap().contains("more"), "{wide:?}");
         let short = card(80, 8);
         assert!(short.last().unwrap().contains("more in /help"), "{short:?}");

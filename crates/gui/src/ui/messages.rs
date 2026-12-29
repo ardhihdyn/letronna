@@ -1698,7 +1698,7 @@ impl Chat {
             .context_menu(move |menu, _, _| {
                 let copy = menu_path.clone();
                 let open = menu_path.clone();
-                menu.item(PopupMenuItem::new("Copy path").on_click(move |_, _, cx| {
+                menu.item(PopupMenuItem::new(tr("Copy path")).on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.display().to_string()));
                 }))
                 .item(PopupMenuItem::new(open_with_label()).on_click(move |_, _, _| {
@@ -2599,7 +2599,7 @@ fn made_file(
         .context_menu(move |menu, _, _| {
             let copy = menu_path.clone();
             let open = menu_path.clone();
-            menu.item(PopupMenuItem::new("Copy path").on_click(move |_, _, cx| {
+            menu.item(PopupMenuItem::new(tr("Copy path")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy.display().to_string()));
             }))
             .item(PopupMenuItem::new(open_with_label()).on_click(move |_, _, _| {
@@ -2707,7 +2707,7 @@ fn made_file(
                     Button::new(("copy-made-path", index))
                         .plain(cx)
                         .xsmall()
-                        .label("Copy path")
+                        .label(tr("Copy path"))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 copy.display().to_string(),
@@ -3035,11 +3035,11 @@ mod time_of_day_tests {
 pub(crate) fn open_with_label() -> &'static str {
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        "Open"
+        tr("Open")
     }
     #[cfg(any(target_os = "macos", windows))]
     {
-        "Open With\u{2026}"
+        tr("Open With…")
     }
 }
 

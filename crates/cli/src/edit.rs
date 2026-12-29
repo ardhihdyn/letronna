@@ -191,10 +191,6 @@ impl Line {
 
     /// Reveal the pasted blocks in the draft, keeping the cursor and undo.
     pub fn reveal_pastes(&mut self) -> bool {
-        let expanded = self.expand();
-        if expanded == self.text {
-            return false;
-        }
         let mut current = self.text.clone();
         let mut cursor = self.cursor;
         for (i, paste) in self.pastes.iter().enumerate() {
@@ -216,7 +212,10 @@ impl Line {
                 from = start + paste.text.len();
             }
         }
-        self.set_expanded(&expanded);
+        if current == self.text {
+            return false;
+        }
+        self.set_expanded(&current);
         self.go(cursor);
         true
     }

@@ -474,7 +474,7 @@ impl Chat {
     ) {
         let build: MenuItems = Box::new(move |menu, _, _| {
             let copy = url.clone();
-            menu.item(PopupMenuItem::new("Copy Link").on_click(move |_, _, cx| {
+            menu.item(PopupMenuItem::new(tr("Copy link")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
             }))
             .item(PopupMenuItem::new(crate::ui::messages::open_with_label()).on_click(move |_, _, _| {

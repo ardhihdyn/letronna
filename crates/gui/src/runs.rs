@@ -409,8 +409,8 @@ impl Chat {
         self.fill_now(ix);
         // Checked here, where Settings can open about it, rather than once
         // the run starts.
-        if self.on_antigravity(ix) && (!images.is_empty() || prompt.trim().is_empty()) {
-            self.error = Some("Antigravity ACP currently accepts text messages only.".into());
+        if self.on_antigravity(ix) && images.is_empty() && prompt.trim().is_empty() {
+            self.error = Some("Enter a message or attach an image for Antigravity.".into());
             cx.notify();
             return Err(());
         }
@@ -809,16 +809,41 @@ impl Chat {
     fn spawn_antigravity(&self, ix: usize, cancel: Cancel) -> Result<(), String> {
         let conversation = &self.store.conversations[ix];
         let (id, from) = (conversation.id, conversation.messages.len());
+        let selected = self.store.model(ix).1;
+        let model = (!selected.is_empty()
+            && selected != letronna_core::gateway::ANTIGRAVITY_ACP
+            && selected != "default")
+            .then(|| selected.to_owned());
         let prompt = crate::antigravity::prompt(&conversation.messages)?;
         let (cwd, todos) = (conversation.workspace.clone(), conversation.todos.clone());
         let (steps, ends) = (self.run_steps.clone(), self.run_ends.clone());
         let requests = self.acp_requests.clone();
+        let mode = self.mode(id);
         std::thread::Builder::new().name("antigravity-acp".into()).spawn(move || {
             let mut answer = String::new();
-            let result = crate::antigravity::turn(cwd.as_deref(), &prompt, &cancel, |chunk| {
+            let mut calls = std::collections::HashSet::new();
+            let result = crate::antigravity::turn(cwd.as_deref(), model.as_deref(), &prompt, &cancel, |chunk| {
                 answer.push_str(chunk);
                 let _ = steps.try_send((id, Step::Said(chunk.to_owned())));
+            }, |call| {
+                if calls.insert(call.id.clone()) {
+                    let _ = steps.try_send((id, Step::Asked(letronna_core::chat::ToolCall {
+                        id: call.id.clone(), name: call.title.unwrap_or_else(|| "Antigravity tool".into()), arguments: "{}".into(),
+                    })));
+                }
+                if matches!(call.status.as_deref(), Some("completed" | "failed")) {
+                    let failed = call.status.as_deref() == Some("failed");
+                    let _ = steps.try_send((id, Step::Finished { id: call.id, output: call.status.unwrap_or_default(), failed }));
+                }
             }, |permission, reply| {
+                if cancel.is_set() || mode == Mode::DontAsk {
+                    let _ = reply.try_send(None);
+                    return;
+                }
+                if mode == Mode::Bypass && let Some(option) = permission.options.iter().find(|option| option.kind == "allow_once") {
+                    let _ = reply.try_send(Some(option.id.clone()));
+                    return;
+                }
                 let _ = requests.try_send(AcpAsk { session: id, cancel: cancel.clone(), permission, reply });
             });
             let added = if answer.is_empty() { Vec::new() } else {

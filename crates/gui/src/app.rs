@@ -278,6 +278,10 @@ pub(crate) struct Chat {
     pub(crate) account_note: Option<String>,
     /// The teams the account is in, for the Account page's billing choice.
     pub(crate) teams: Vec<letronna_core::auth::Team>,
+    /// Antigravity CLI quota (`agy usage --json`), shown on the Account page.
+    pub(crate) antigravity_quota: Option<Result<Vec<crate::antigravity::QuotaGroup>, String>>,
+    pub(crate) antigravity_quota_loading: bool,
+    pub(crate) antigravity_login_busy: bool,
     /// What the last check of Jev from Settings › Search found: how long it
     /// took to answer, or why it could not be used.
     pub(crate) jev_checked: Option<Result<std::time::Duration, String>>,
@@ -405,6 +409,10 @@ pub(crate) struct Chat {
     /// Where each held run's thread tells its steps, as they happen.
     pub(crate) acp_asks: std::collections::VecDeque<crate::runs::AcpAsk>,
     pub(crate) acp_requests: async_channel::Sender<crate::runs::AcpAsk>,
+    pub(crate) acp_models: Vec<crate::antigravity::AcpModel>,
+    pub(crate) loading_acp_models: bool,
+    pub(crate) acp_models_asked: u64,
+    pub(crate) acp_models_error: Option<String>,
     pub(crate) run_steps: async_channel::Sender<(u64, letronna_core::driver::Step)>,
     /// The session each chat app is talking in, and the card each was sent.
     pub(crate) remote: letronna_core::remote::Dispatcher,
@@ -1061,6 +1069,9 @@ impl Chat {
             account,
             account_note: None,
             teams: Vec::new(),
+            antigravity_quota: None,
+            antigravity_quota_loading: false,
+            antigravity_login_busy: false,
             jev_checked: None,
             jev_checking: false,
             signing_in: false,
@@ -1167,6 +1178,10 @@ impl Chat {
             run_steps,
             acp_requests,
             acp_asks: Default::default(),
+            acp_models: Vec::new(),
+            loading_acp_models: false,
+            acp_models_asked: 0,
+            acp_models_error: None,
             remote: Default::default(),
             generation: 0,
             reading: None,
@@ -1407,6 +1422,9 @@ impl Chat {
     /// thread, as `load_models` does where there is no window to hand: a
     /// sign-in finishing in the background.
     pub(crate) fn reload_models(&mut self, cx: &mut Context<Self>) {
+        if letronna_core::gateway::antigravity_offered() {
+            self.load_acp_models(cx);
+        }
         // Asked again while an ask is out, as a gateway saved meanwhile is
         // not in what that one asked: the newest ask's answer is the list.
         self.models_asked += 1;
@@ -1480,9 +1498,13 @@ impl Chat {
             return;
         }
         let setup = self.show_setup == Some(self.store.conversations[self.store.active].id);
-        if gateway == letronna_core::gateway::ANTIGRAVITY_ACP
-            || (!setup && (gateway == "Custom" || is_own(&gateway)))
-        {
+        if gateway == letronna_core::gateway::ANTIGRAVITY_ACP {
+            if !letronna_core::gateway::antigravity_offered() {
+                return;
+            }
+            self.store
+                .choose_session_model(self.store.active, &gateway, &id);
+        } else if !setup && (gateway == "Custom" || is_own(&gateway)) {
             self.store
                 .choose_session_model(self.store.active, &gateway, &id);
         } else {
@@ -2210,7 +2232,7 @@ impl Chat {
     fn recap_on_opening(&mut self, cx: &mut Context<Self>) {
         let ix = self.store.active;
         let on_screen = self.store.conversations[ix].id;
-        if self.recap_for == on_screen {
+        if self.on_antigravity(ix) || self.recap_for == on_screen {
             return;
         }
         self.recap_for = on_screen;
@@ -2266,7 +2288,12 @@ impl Chat {
             cx.notify();
             return Err(());
         }
-        if making.is_none() && self.on_antigravity(self.store.active) {
+        if self.on_antigravity(self.store.active) {
+            if making.is_some() {
+                self.error = Some("Switch the composer to Chat to use Antigravity ACP. Media generation needs a separate model.".into());
+                cx.notify();
+                return Err(());
+            }
             if from_chat_app {
                 self.error = Some("Antigravity ACP is only available for local GUI chat.".into());
                 cx.notify();
@@ -2619,7 +2646,74 @@ impl Chat {
     /// A checked connection for a turn in the session at `ix`, on the gateway
     /// and model chosen now.
     pub(crate) fn on_antigravity(&self, ix: usize) -> bool {
-        self.store.model(ix).0 == letronna_core::gateway::ANTIGRAVITY_ACP
+        letronna_core::gateway::antigravity_offered()
+            && self.store.model(ix).0 == letronna_core::gateway::ANTIGRAVITY_ACP
+    }
+
+    pub(crate) fn acp_model_label(&self, gateway: &str, id: &str) -> String {
+        if gateway == letronna_core::gateway::ANTIGRAVITY_ACP {
+            if let Some(model) = self.acp_models.iter().find(|m| m.id == id) {
+                return model.name.clone();
+            }
+        }
+        id.rsplit('/').next().unwrap_or(id).to_owned()
+    }
+
+    pub(crate) fn acp_models_changed(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled {
+            self.load_acp_models(cx);
+        } else {
+            self.acp_models_asked += 1;
+            self.loading_acp_models = false;
+            self.acp_models.clear();
+            self.acp_models_error = None;
+            if self.model_provider.as_deref() == Some(letronna_core::gateway::ANTIGRAVITY_ACP) {
+                self.model_provider = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn load_acp_models(&mut self, cx: &mut Context<Self>) {
+        if !letronna_core::gateway::antigravity_offered() {
+            self.acp_models_changed(false, cx);
+            return;
+        }
+        self.acp_models_asked += 1;
+        let asked = self.acp_models_asked;
+        self.loading_acp_models = true;
+        self.acp_models_error = None;
+        let cwd = self.store.conversations[self.store.active].workspace.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::Builder::new()
+            .name("antigravity-models".into())
+            .spawn(move || {
+                let _ = tx.send_blocking(crate::antigravity::list_models(cwd.as_deref()));
+            })
+            .ok();
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if asked != this.acp_models_asked
+                        || !letronna_core::gateway::antigravity_offered()
+                    {
+                        return;
+                    }
+                    this.loading_acp_models = false;
+                    match result {
+                        Ok(models) => {
+                            this.acp_models = models;
+                            this.acp_models_error = None;
+                        }
+                        Err(error) => {
+                            this.acp_models_error = Some(error);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn connection_for(
@@ -2630,7 +2724,7 @@ impl Chat {
         // Each session keeps the model it was on, and the gateway with it.
         let (gateway, model) = self.store.model(ix);
         if self.on_antigravity(ix) {
-            return Err("Antigravity ACP is not a Letronna model connection.".into());
+            return Err("This feature is unavailable with Antigravity ACP. Use Chat for messages or Settings → Accounts for Antigravity quota.".into());
         }
         let saved = self
             .keys

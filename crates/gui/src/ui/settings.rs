@@ -907,6 +907,9 @@ impl Chat {
         self.settings_focus.focus(window, cx);
         // The terminal may have signed in or out since this last looked.
         self.refresh_account(cx);
+        if *self.settings_page.read(cx) == "Accounts" {
+            self.refresh_antigravity_quota(cx);
+        }
         if *self.settings_page.read(cx) == "Usage" {
             self.load_usage(cx);
         }
@@ -1341,6 +1344,7 @@ impl Chat {
                 let cols = ((body + px(8.)) / px(176.)).floor().clamp(2., 5.) as u16;
                 gateway_page(
                     self.gateway_rows(),
+                    super::account::antigravity_quota_section(&chat, self, cx),
                     cols,
                     &pick,
                     &endpoint,
@@ -1463,6 +1467,9 @@ fn show_page(name: &'static str, page: &Entity<&'static str>, chat: &Entity<Chat
         *p = name;
         cx.notify();
     });
+    if name == "Accounts" {
+        chat.update(cx, |this, cx| this.refresh_antigravity_quota(cx));
+    }
     if name == "Usage" {
         chat.update(cx, |this, cx| this.load_usage(cx));
     }
@@ -4155,7 +4162,7 @@ fn provider_id(provider: &str) -> usize {
 /// How much of each window of an account's plan is left: a thin bar each
 /// that shrinks as the plan is used, as the "left" beside it says, green
 /// with room, amber with a fifth or less left, and when it starts again.
-fn usage_bars(windows: &[letronna_core::providers::usage::Window], cx: &App) -> Div {
+pub(super) fn usage_bars(windows: &[letronna_core::providers::usage::Window], cx: &App) -> Div {
     let now = letronna_core::chat::now();
     let mut bars = v_flex().gap_2();
     for window in windows.iter().take(4) {
@@ -4517,6 +4524,7 @@ const ADD_ACCOUNT: &str = "add-account:";
 #[allow(clippy::too_many_arguments)]
 fn gateway_page(
     rows: Vec<GatewayRow>,
+    antigravity: Div,
     cols: u16,
     pick: &Entity<String>,
     endpoint: &Entity<InputState>,
@@ -4559,7 +4567,10 @@ fn gateway_page(
                     .text_color(cx.theme().link)
                     .label(tr("Check now"))
                     .on_click(move |_, _, cx| {
-                        refresh.update(cx, |this, cx| this.refresh_usage(true, cx))
+                        refresh.update(cx, |this, cx| {
+                            this.refresh_usage(true, cx);
+                            this.refresh_antigravity_quota(cx);
+                        })
                     }),
             )
     });
@@ -4588,6 +4599,7 @@ fn gateway_page(
                     _ => account_list(connected, pick, endpoint, key, page, chat, cx),
                 }),
         )
+        .child(antigravity)
         .child(add_tiles(to_add, cols, pick, endpoint, key, name, page, chat, cx))
         .child(more_options(more.0, more.1, chat, cx))
 }

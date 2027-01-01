@@ -403,6 +403,8 @@ pub(crate) struct Chat {
     /// Where each held run's thread sends its end.
     pub(crate) run_ends: async_channel::Sender<crate::runs::Finished>,
     /// Where each held run's thread tells its steps, as they happen.
+    pub(crate) acp_asks: std::collections::VecDeque<crate::runs::AcpAsk>,
+    pub(crate) acp_requests: async_channel::Sender<crate::runs::AcpAsk>,
     pub(crate) run_steps: async_channel::Sender<(u64, letronna_core::driver::Step)>,
     /// The session each chat app is talking in, and the card each was sent.
     pub(crate) remote: letronna_core::remote::Dispatcher,
@@ -1025,6 +1027,7 @@ impl Chat {
         let draft_for = store.conversations[store.active].id;
         let (run_ends, ended_runs) = async_channel::unbounded();
         let (run_steps, run_stepped) = async_channel::unbounded();
+        let (acp_requests, acp_requested) = async_channel::unbounded();
         let account = letronna_core::auth::account();
         // Nothing reachable yet: no account, and no key or URL saved for a
         // gateway that needs one. Ollama needs neither, so it is not asked.
@@ -1162,6 +1165,8 @@ impl Chat {
             runs: Default::default(),
             run_ends,
             run_steps,
+            acp_requests,
+            acp_asks: Default::default(),
             remote: Default::default(),
             generation: 0,
             reading: None,
@@ -1340,6 +1345,7 @@ impl Chat {
         Self::watch_schedules(schedule_events, cx);
         Self::watch_runs(ended_runs, cx);
         Self::watch_run_steps(run_stepped, cx);
+        Self::watch_acp_requests(acp_requested, cx);
         Self::watch_updates(cx);
         Self::watch_inbox(cx);
         // After the inbox listens, as a wake-up is a notice left in it. Every
@@ -1474,7 +1480,9 @@ impl Chat {
             return;
         }
         let setup = self.show_setup == Some(self.store.conversations[self.store.active].id);
-        if !setup && (gateway == "Custom" || is_own(&gateway)) {
+        if gateway == letronna_core::gateway::ANTIGRAVITY_ACP
+            || (!setup && (gateway == "Custom" || is_own(&gateway)))
+        {
             self.store
                 .choose_session_model(self.store.active, &gateway, &id);
         } else {
@@ -2258,6 +2266,14 @@ impl Chat {
             cx.notify();
             return Err(());
         }
+        if making.is_none() && self.on_antigravity(self.store.active) {
+            if from_chat_app {
+                self.error = Some("Antigravity ACP is only available for local GUI chat.".into());
+                cx.notify();
+                return Err(());
+            }
+            return self.send_beside(prompt, images, cx);
+        }
         let connection = match self.connection_for(self.store.active, remote) {
             Ok(connection) => connection,
             Err(error) => {
@@ -2602,6 +2618,10 @@ impl Chat {
 
     /// A checked connection for a turn in the session at `ix`, on the gateway
     /// and model chosen now.
+    pub(crate) fn on_antigravity(&self, ix: usize) -> bool {
+        self.store.model(ix).0 == letronna_core::gateway::ANTIGRAVITY_ACP
+    }
+
     pub(crate) fn connection_for(
         &self,
         ix: usize,
@@ -2609,6 +2629,9 @@ impl Chat {
     ) -> std::result::Result<Connection, String> {
         // Each session keeps the model it was on, and the gateway with it.
         let (gateway, model) = self.store.model(ix);
+        if self.on_antigravity(ix) {
+            return Err("Antigravity ACP is not a Letronna model connection.".into());
+        }
         let saved = self
             .keys
             .get(key_slot(gateway))
@@ -4433,6 +4456,7 @@ impl Chat {
         let session = self.store.conversations[self.store.active].id;
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.run_live(session, window, cx));
+        rows.extend(self.acp_card(session, window, cx));
         rows.extend(self.helper_card(session, window, cx));
         rows.extend(self.aside_row(session, window, cx));
         h_flex()

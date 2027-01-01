@@ -383,6 +383,8 @@ impl Chat {
     fn listed_models(&self) -> Vec<(String, String)> {
         let (on, current) = self.store.model(self.store.active);
         let mut models = self.models.clone();
+        let acp = letronna_core::gateway::ANTIGRAVITY_ACP;
+        models.push((acp.to_owned(), acp.to_owned()));
         self.store.settings.add_custom_models(&mut models);
         letronna_core::gateway::one_per_provider(models, (on, current))
     }

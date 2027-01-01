@@ -6,6 +6,7 @@ mod platform;
 mod plugins;
 mod prelude;
 mod runs;
+mod antigravity;
 mod theme;
 mod ui;
 

@@ -434,6 +434,8 @@ fn added_as(name: &str) -> Option<Added> {
 
 /// Whether `name` is a gateway on offer now: a built-in one whose plugin, if
 /// it has one, is on, or one a plugin added and has not taken back.
+pub const ANTIGRAVITY_ACP: &str = "Antigravity (ACP)";
+
 pub fn offered(name: &str) -> bool {
     (gateways().iter().any(|g| g.name == name) && crate::providers::offered(name))
         || added_as(name).is_some()

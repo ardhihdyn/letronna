@@ -1120,7 +1120,7 @@ impl Store {
             // Code plugin left it, so a session held to it follows the
             // settings, as one on a gateway no longer offered does.
             let nowhere = gateway == "Custom" && self.settings.custom_endpoint.trim().is_empty();
-            let offered = crate::gateway::offered(gateway) && !nowhere;
+            let offered = (crate::gateway::offered(gateway) || gateway == crate::gateway::ANTIGRAVITY_ACP) && !nowhere;
             (offered && !model.is_empty()).then_some((gateway, model))
         });
         own.unwrap_or((&self.settings.gateway, &self.settings.model))

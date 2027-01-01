@@ -12,3 +12,6 @@ CLAUDE.md
 
 # Bytecode from the scripts under scripts/aig
 __pycache__/
+
+#exfat
+._*

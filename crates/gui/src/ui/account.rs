@@ -328,6 +328,27 @@ pub(crate) fn account_page(chat: &Entity<Chat>, this: &Chat, cx: &App) -> Div {
         .children(note)
 }
 
+fn antigravity_status(quota: &Result<Vec<crate::antigravity::QuotaGroup>, String>) -> &'static str {
+    let Err(error) = quota else { return "Signed in" };
+    let error = error.to_ascii_lowercase();
+    if ["not signed in", "not logged in", "unauthenticated", "not authenticated",
+        "login required", "please run agy login", "authentication required"]
+        .iter().any(|phrase| error.contains(*phrase))
+    {
+        "Not signed in"
+    } else {
+        "Sign-in status unavailable"
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn antigravity_sign_in_status() {
+    assert_eq!(antigravity_status(&Ok(vec![])), "Signed in");
+    assert_eq!(antigravity_status(&Err("Not signed in".into())), "Not signed in");
+    assert_eq!(antigravity_status(&Err("Network timeout".into())), "Sign-in status unavailable");
+}
+
 pub(super) fn antigravity_quota_section(chat: &Entity<Chat>, this: &Chat, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     let installed = crate::antigravity::is_installed();
@@ -336,6 +357,15 @@ pub(super) fn antigravity_quota_section(chat: &Entity<Chat>, this: &Chat, cx: &A
     let refresh = chat.clone();
     let sign_in = chat.clone();
 
+    let status = if !installed {
+        "CLI not installed"
+    } else if login_busy {
+        "Signing in…"
+    } else if loading {
+        "Checking sign-in…"
+    } else {
+        this.antigravity_quota.as_ref().map(antigravity_status).unwrap_or("Not checked yet")
+    };
     let body = if !installed {
         div()
             .text_sm()
@@ -432,7 +462,11 @@ pub(super) fn antigravity_quota_section(chat: &Entity<Chat>, this: &Chat, cx: &A
         .border_t_1()
         .border_color(cx.theme().border)
         .px_4()
-        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Antigravity (agy)"))
+        .child(
+            h_flex().justify_between().items_center()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Antigravity (agy)"))
+                .child(div().text_xs().text_color(muted).child(status)),
+        )
         .child(body)
         .child(actions)
 }

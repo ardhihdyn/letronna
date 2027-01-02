@@ -198,10 +198,13 @@ impl Drop for Client {
 }
 
 impl Client {
-    fn start(cwd: &Path) -> Result<Self, String> {
+    fn start(cwd: &Path, skip_permissions: bool) -> Result<Self, String> {
         let mut command = Command::new(executable());
+        command.args(["acp", "--sandbox"]);
+        if skip_permissions {
+            command.arg("--dangerously-skip-permissions");
+        }
         command
-            .args(["acp", "--sandbox"])
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -555,7 +558,7 @@ fn resolve_cwd(cwd: Option<&Path>) -> Result<PathBuf, String> {
 pub(crate) fn list_models(cwd: Option<&Path>) -> Result<Vec<AcpModel>, String> {
     let cwd = resolve_cwd(cwd)?;
     let cancel = Cancel::default();
-    let mut client = Client::start(&cwd)?;
+    let mut client = Client::start(&cwd, false)?;
     let hello = client.request(
         Request {
             id: 1,
@@ -586,10 +589,25 @@ pub(crate) fn list_models(cwd: Option<&Path>) -> Result<Vec<AcpModel>, String> {
     Ok(parse_models(&created))
 }
 
+pub(crate) fn bypass_option(permission: &Permission) -> Option<&str> {
+    permission
+        .options
+        .iter()
+        .find(|option| option.kind == "allow_once")
+        .or_else(|| {
+            permission
+                .options
+                .iter()
+                .find(|option| option.kind == "allow_always")
+        })
+        .map(|option| option.id.as_str())
+}
+
 pub(crate) fn turn(
     cwd: Option<&Path>,
     model: Option<&str>,
     prompt: &[Value],
+    skip_permissions: bool,
     cancel: &Cancel,
     chunk: impl FnMut(&str),
     activity: impl FnMut(Activity),
@@ -599,7 +617,7 @@ pub(crate) fn turn(
         return Err("Stopped".into());
     }
     let cwd = resolve_cwd(cwd)?;
-    let mut client = Client::start(&cwd)?;
+    let mut client = Client::start(&cwd, skip_permissions)?;
     run(&mut client, &cwd, model, prompt, cancel, chunk, activity, ask)
 }
 
@@ -915,5 +933,38 @@ mod acp_tests {
     fn rejects_failed_agy_usage_status() {
         let raw = r#"{"status":"ERROR","error":"Not signed in"}"#;
         assert_eq!(parse_usage(raw).unwrap_err(), "Not signed in");
+    }
+
+    #[test]
+    fn bypass_option_prefers_allow_once_then_allow_always() {
+        let permission = Permission {
+            title: "Run".into(),
+            preview: "execute · pending".into(),
+            options: vec![
+                PermissionOption { id: "deny".into(), kind: "reject_once".into(), name: "Deny".into() },
+                PermissionOption { id: "always".into(), kind: "allow_always".into(), name: "Always".into() },
+                PermissionOption { id: "once".into(), kind: "allow_once".into(), name: "Allow".into() },
+            ],
+        };
+        assert_eq!(bypass_option(&permission), Some("once"));
+
+        let always_only = Permission {
+            title: "Run".into(),
+            preview: "execute · pending".into(),
+            options: vec![
+                PermissionOption { id: "deny".into(), kind: "reject_once".into(), name: "Deny".into() },
+                PermissionOption { id: "always".into(), kind: "allow_always".into(), name: "Always".into() },
+            ],
+        };
+        assert_eq!(bypass_option(&always_only), Some("always"));
+
+        let reject_only = Permission {
+            title: "Run".into(),
+            preview: "execute · pending".into(),
+            options: vec![
+                PermissionOption { id: "deny".into(), kind: "reject_once".into(), name: "Deny".into() },
+            ],
+        };
+        assert_eq!(bypass_option(&reject_only), None);
     }
 }

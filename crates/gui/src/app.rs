@@ -4215,8 +4215,36 @@ impl Chat {
             turn.connection.switch_to(mode);
         }
         agents::set_plan(mode == letronna_core::gate::Mode::Plan);
+        self.resolve_acp_for_mode(id, mode);
         self.approvals_changed(cx);
         cx.notify();
+    }
+
+    fn resolve_acp_for_mode(&mut self, session: u64, mode: letronna_core::gate::Mode) {
+        if !matches!(
+            mode,
+            letronna_core::gate::Mode::Bypass | letronna_core::gate::Mode::DontAsk
+        ) {
+            return;
+        }
+        let mut kept = std::collections::VecDeque::with_capacity(self.acp_asks.len());
+        while let Some(ask) = self.acp_asks.pop_front() {
+            if ask.session == session {
+                let choice = match mode {
+                    letronna_core::gate::Mode::Bypass => {
+                        crate::antigravity::bypass_option(&ask.permission).map(str::to_owned)
+                    }
+                    letronna_core::gate::Mode::DontAsk => None,
+                    _ => unreachable!(),
+                };
+                if mode == letronna_core::gate::Mode::DontAsk || choice.is_some() {
+                    let _ = ask.reply.try_send(choice);
+                    continue;
+                }
+            }
+            kept.push_back(ask);
+        }
+        self.acp_asks = kept;
     }
 
     /// Decide the call the card is up for again after an approval setting

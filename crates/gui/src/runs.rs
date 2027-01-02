@@ -323,6 +323,19 @@ impl Chat {
                         return;
                     }
                     let Some(ix) = this.store.index_of(ask.session) else { return; };
+                    match this.mode(ask.session) {
+                        Mode::DontAsk => {
+                            let _ = ask.reply.try_send(None);
+                            return;
+                        }
+                        Mode::Bypass => {
+                            if let Some(id) = crate::antigravity::bypass_option(&ask.permission) {
+                                let _ = ask.reply.try_send(Some(id.to_owned()));
+                                return;
+                            }
+                        }
+                        _ => {}
+                    }
                     if this.page != Page::Chat || this.store.active != ix {
                         let title = &this.store.conversations[ix].title;
                         this.error = Some(format!("\"{title}\" is waiting for your answer."));
@@ -822,7 +835,7 @@ impl Chat {
         std::thread::Builder::new().name("antigravity-acp".into()).spawn(move || {
             let mut answer = String::new();
             let mut calls = std::collections::HashSet::new();
-            let result = crate::antigravity::turn(cwd.as_deref(), model.as_deref(), &prompt, &cancel, |chunk| {
+            let result = crate::antigravity::turn(cwd.as_deref(), model.as_deref(), &prompt, mode == Mode::Bypass, &cancel, |chunk| {
                 answer.push_str(chunk);
                 let _ = steps.try_send((id, Step::Said(chunk.to_owned())));
             }, |call| {
@@ -840,8 +853,8 @@ impl Chat {
                     let _ = reply.try_send(None);
                     return;
                 }
-                if mode == Mode::Bypass && let Some(option) = permission.options.iter().find(|option| option.kind == "allow_once") {
-                    let _ = reply.try_send(Some(option.id.clone()));
+                if mode == Mode::Bypass && let Some(option) = crate::antigravity::bypass_option(&permission) {
+                    let _ = reply.try_send(Some(option.to_owned()));
                     return;
                 }
                 let _ = requests.try_send(AcpAsk { session: id, cancel: cancel.clone(), permission, reply });
